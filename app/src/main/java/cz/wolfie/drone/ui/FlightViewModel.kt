@@ -2,8 +2,10 @@
 package cz.wolfie.drone.ui
 
 import android.app.Application
+import android.content.Intent
 import android.graphics.Bitmap
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.KeyEvent
 import android.view.MotionEvent
 import androidx.lifecycle.AndroidViewModel
@@ -225,7 +227,7 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
         connectionManager.triggerTakeoffLand()
         val nowRunning = !_flightTimerRunning.value
         _flightTimerRunning.value = nowRunning
-        showHudBanner(if (nowRunning) "VZLET / START MOTORŮ (1.0 s)" else "PŘISTÁNÍ (1.0 s)")
+        showHudBanner(if (nowRunning) "Vzlet — roztáčím motory" else "Přistání dronu")
     }
 
     fun triggerEmergencyStop() {
@@ -234,26 +236,26 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
         _flightTimerRunning.value = false
         opticalFlowStabilizer.reset()
         connectionManager.triggerEmergencyStop()
-        showHudBanner("NOUZOVÉ ZASTAVENÍ MOTORŮ AKTIVNÍ!", durationMs = 2000L)
+        showHudBanner("Nouzové zastavení motorů!", durationMs = 2200L)
     }
 
     fun triggerGyroCalibration() {
         if (_flightTimerRunning.value) {
-            showHudBanner("Kalibrace vyžaduje dron v klidu na zemi")
+            showHudBanner("Kalibrace vyžaduje dron v klidu na rovné zemi")
             return
         }
         connectionManager.triggerGyroCalibration()
-        showHudBanner("KALIBRACE GYROSKOPU (2.0 s / 40 paketů)…", durationMs = 2100L)
+        showHudBanner("Kalibrace senzorů rovnováhy (2 s)… nehýbej dronem", durationMs = 2200L)
     }
 
     fun triggerFlip360() {
         connectionManager.triggerFlip360()
-        showHudBanner("360° FLIP PŘIPRAVEN — vychyl páku směru!")
+        showHudBanner("Přemet 360° připraven — vychyl pravou páku směrem obratu")
     }
 
     fun triggerLedToggle() {
         connectionManager.triggerLedToggle()
-        showHudBanner("PŘEPNUTÍ LED (0.5 s)")
+        showHudBanner("Přepnutí osvětlení dronu")
     }
 
     fun toggleCamera() {
@@ -266,19 +268,19 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
         rtspClient.switchCamera {
             connectionManager.sendCameraSwitchCommand(nextCamera)
         }
-        showHudBanner("PŘEPÍNÁM NA: ${nextCamera.labelCs}")
+        showHudBanner("Přepínám na: ${nextCamera.labelCs}")
     }
 
     fun runAutoTrim3Seconds() {
         if (_autoTrimActive.value) return
         if (linkState.value.activeCamera != ActiveCamera.BOTTOM) {
-            showHudBanner("Pro Auto-Trim přepni na SPODNÍ kameru")
+            showHudBanner("Pro automatické vyvážení přepni na spodní kameru")
             return
         }
         autoTrimJob?.cancel()
         autoTrimJob = viewModelScope.launch {
             _autoTrimActive.value = true
-            showHudBanner("AUTO-TRIM: měřím optický tok 3.0 s…", durationMs = 3100L)
+            showHudBanner("Automatické vyvážení: měřím posun nad podlahou (3 s)…", durationMs = 3100L)
             var sumRoll = 0f
             var sumPitch = 0f
             var samples = 0
@@ -297,10 +299,29 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
                 val newRoll = TrimRepository.clampTrim(cfg.rollTrim + (sumRoll / samples).roundToInt())
                 val newPitch = TrimRepository.clampTrim(cfg.pitchTrim + (sumPitch / samples).roundToInt())
                 trimRepository.saveTrims(newRoll, newPitch, cfg.yawTrim)
-                showHudBanner("AUTO-TRIM ULOŽEN (R:$newRoll P:$newPitch)")
+                showHudBanner("Automatické vyvážení uloženo (Strany: $newRoll · Vpřed/vzad: $newPitch)")
             } else {
-                showHudBanner("AUTO-TRIM: nedostatečná textura podlahy")
+                showHudBanner("Vyvážení se nezdařilo: podlaha nemá dostatečný vzor nebo světlo")
             }
+        }
+    }
+
+    fun reconnectToDrone() {
+        opticalFlowStabilizer.reset()
+        connectionManager.forceReconnect()
+        rtspClient.restartStream()
+        showHudBanner("Obnovuji spojení s dronem…")
+    }
+
+    fun openSystemWifiSettings() {
+        try {
+            val app = getApplication<Application>()
+            val intent = Intent(Settings.ACTION_WIFI_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            app.startActivity(intent)
+        } catch (_: Exception) {
+            showHudBanner("Nelze otevřít systémové nastavení Wi-Fi")
         }
     }
 
@@ -314,7 +335,7 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
     fun selectProfile(profile: FlightProfile) {
         viewModelScope.launch {
             trimRepository.setActiveProfile(profile)
-            showHudBanner("PROFIL: ${profile.labelCs.uppercase()}")
+            showHudBanner("Letový režim: ${profile.labelCs}")
         }
     }
 
@@ -333,7 +354,7 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
     fun resetTrims() {
         viewModelScope.launch {
             trimRepository.resetTrims()
-            showHudBanner("TRIMY VYNULOVÁNY")
+            showHudBanner("Vyvážení dronu vynulováno")
         }
     }
 
@@ -350,13 +371,19 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setAltitudeHold(enabled: Boolean) {
-        viewModelScope.launch { trimRepository.setAltitudeHold(enabled) }
+        viewModelScope.launch {
+            trimRepository.setAltitudeHold(enabled)
+            showHudBanner(if (enabled) "Držení výšky zapnuto" else "Držení výšky vypnuto")
+        }
     }
 
     fun setHeadlessMode(enabled: Boolean) {
         viewModelScope.launch {
             trimRepository.setHeadlessMode(enabled)
-            showHudBanner(if (enabled) "HEADLESS MÓD ZAPNUT" else "HEADLESS MÓD VYPNUT")
+            showHudBanner(
+                if (enabled) "Kompasový režim zapnut (směr podle pilota)"
+                else "Kompasový režim vypnut (směr podle předku dronu)"
+            )
         }
     }
 
@@ -367,8 +394,19 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
                 opticalFlowStabilizer.reset()
                 connectionManager.updateAutonomousOffsets(0, 0)
             }
-            showHudBanner(if (enabled) "OPTICAL FLOW STABILIZACE ZAPNUTA" else "OPTICAL FLOW VYPNUT")
+            showHudBanner(
+                if (enabled) "Držení pozice spodní kamerou zapnuto"
+                else "Držení pozice spodní kamerou vypnuto"
+            )
         }
+    }
+
+    fun setShowHudLabels(enabled: Boolean) {
+        viewModelScope.launch { trimRepository.setShowHudLabels(enabled) }
+    }
+
+    fun setShowCrosshair(enabled: Boolean) {
+        viewModelScope.launch { trimRepository.setShowCrosshair(enabled) }
     }
 
     // --- Lifecycle Safety Hooks ---

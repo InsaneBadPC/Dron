@@ -16,26 +16,21 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,8 +43,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -58,6 +56,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -71,20 +70,10 @@ import cz.wolfie.drone.update.RemoteUpdateInfo
 import cz.wolfie.drone.update.UpdateUiState
 import cz.wolfie.drone.video.VideoStreamStats
 import cz.wolfie.drone.vision.OpticalFlowTelemetry
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.hypot
-import kotlin.math.roundToInt
-
-// Strict tactical HUD palette per specification
-private val HudBackground = Color(0xFF070A0D)
-private val HudPanelBg = Color(0xD80B1016)
-private val HudBorderSubtle = Color(0xFF23303D)
-private val CopperAccent = Color(0xFFC6784E)
-private val CopperDim = Color(0x66C6784E)
-private val SignalGreen = Color(0xFF19E66B)
-private val CrimsonEmergency = Color(0xFFDC1E32)
-private val CrimsonBright = Color(0xFFFF2A40)
-private val HudTextPrimary = Color(0xFFEAF0F6)
-private val HudTextMuted = Color(0xFF8A99A8)
+import kotlin.math.sin
 
 @Composable
 fun FlightScreen(viewModel: FlightViewModel) {
@@ -96,12 +85,14 @@ fun FlightScreen(viewModel: FlightViewModel) {
     val touchSticks by viewModel.touchSticks.collectAsState()
     val gamepadConnected by viewModel.gamepadConnected.collectAsState()
     val flightSeconds by viewModel.flightTimeSeconds.collectAsState()
+    val flightRunning by viewModel.flightTimerRunning.collectAsState()
     val bannerMessage by viewModel.hudBannerMessage.collectAsState()
     val autoTrimActive by viewModel.autoTrimActive.collectAsState()
     val updateState by viewModel.updateState.collectAsState()
     val updateDismissedVer by viewModel.updateDismissedVersion.collectAsState()
 
-    var showTrimPanel by remember { mutableStateOf(false) }
+    var activeSettingsTab by remember { mutableStateOf<SettingsTab?>(null) }
+    var showQuickTrimBar by remember { mutableStateOf(false) }
 
     val hasPendingUpdate = (updateState as? UpdateUiState.UpdateAvailable) != null ||
         updateState is UpdateUiState.Downloading ||
@@ -117,36 +108,49 @@ fun FlightScreen(viewModel: FlightViewModel) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(HudBackground)
+            .background(CockpitColors.BgDeep)
     ) {
-        // 1. Fullscreen low-latency MJPEG video layer + tactical reticle
-        FullscreenVideoBackdrop(
+        // 1. Live Camera Feed + Avionics Reticle + Disconnected Onboarding Card
+        CockpitVideoStage(
             frame = videoFrame,
-            videoStats = videoStats,
-            flowState = flowState
-        )
-
-        // 2. Top OSD Telemetry Bar + Prominent Crimson EMERGENCY STOP
-        TopOsdTelemetryBar(
             linkState = linkState,
             videoStats = videoStats,
             flowState = flowState,
+            showCrosshair = settings.showCrosshair,
+            onOpenWifiSettings = { viewModel.openSystemWifiSettings() },
+            onOpenConnectionDetails = { activeSettingsTab = SettingsTab.CONNECTION },
+            onOpenLegend = { activeSettingsTab = SettingsTab.LEGEND }
+        )
+
+        // 2. Top Cockpit Header Bar (Connection status, Emergency Stop, Flight Mode, Legend, Settings)
+        TopCockpitBar(
+            linkState = linkState,
+            videoStats = videoStats,
             settings = settings,
             flightSeconds = flightSeconds,
             gamepadConnected = gamepadConnected,
-            trimPanelOpen = showTrimPanel,
             hasPendingUpdate = hasPendingUpdate,
+            onOpenConnection = { activeSettingsTab = SettingsTab.CONNECTION },
             onEmergencyStop = { viewModel.triggerEmergencyStop() },
-            onToggleTrimPanel = { showTrimPanel = !showTrimPanel },
-            onOpenUpdater = { viewModel.checkUpdatesManual() },
+            onCycleProfile = {
+                val next = if (settings.activeProfile == FlightProfile.INDOOR) {
+                    FlightProfile.OUTDOOR
+                } else {
+                    FlightProfile.INDOOR
+                }
+                viewModel.selectProfile(next)
+            },
             onResetTimer = { viewModel.resetFlightTimer() },
+            onOpenUpdater = { viewModel.checkUpdatesManual() },
+            onOpenLegend = { activeSettingsTab = SettingsTab.LEGEND },
+            onOpenSettings = { activeSettingsTab = SettingsTab.FLIGHT },
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .padding(horizontal = 10.dp, vertical = 7.dp)
         )
 
-        // Watchdog Link Loss Critical Warning Banner (> 500 ms telemetry dropout)
+        // 3. Critical Link-Loss Warning Banner (> 500 ms telemetry dropout)
         AnimatedVisibility(
             visible = linkState.telemetryWatchdogWarning,
             enter = fadeIn(),
@@ -155,23 +159,32 @@ fun FlightScreen(viewModel: FlightViewModel) {
                 .align(Alignment.TopCenter)
                 .padding(top = 58.dp)
         ) {
-            Box(
+            Row(
                 modifier = Modifier
-                    .background(CrimsonEmergency.copy(alpha = 0.92f), RoundedCornerShape(4.dp))
-                    .border(1.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
-                    .padding(horizontal = 16.dp, vertical = 5.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(CockpitColors.DangerRed.copy(alpha = 0.94f))
+                    .border(1.dp, Color.White.copy(alpha = 0.65f), RoundedCornerShape(9.dp))
+                    .clickable { activeSettingsTab = SettingsTab.CONNECTION }
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                DroneIcons.DroneConnection(
+                    connected = false,
+                    warning = true,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
                 Text(
-                    text = "VAROVÁNÍ: VÝPADEK TELEMETRIE >500 ms (${linkState.lastTelemetryAgeMs} ms) — AUTONOMNÍ KOREKCE ODPOJENY",
+                    text = "Výpadek spojení s dronem (${linkState.lastTelemetryAgeMs} ms) — zkontroluj dosah a baterii",
                     color = Color.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
                 )
             }
         }
 
-        // Transient Action Banner (Calibration, Camera Switch, Takeoff, Auto-Trim)
+        // 4. Transient Czech Status Toast (Takeoff, Calibration, Mode switches)
         AnimatedVisibility(
             visible = bannerMessage != null && !linkState.telemetryWatchdogWarning,
             enter = fadeIn(),
@@ -182,99 +195,140 @@ fun FlightScreen(viewModel: FlightViewModel) {
         ) {
             Box(
                 modifier = Modifier
-                    .background(HudPanelBg, RoundedCornerShape(4.dp))
-                    .border(1.dp, CopperAccent, RoundedCornerShape(4.dp))
-                    .padding(horizontal = 14.dp, vertical = 5.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(CockpitColors.GlassSurfaceElevated)
+                    .border(1.dp, CockpitColors.AmberAccent, RoundedCornerShape(9.dp))
+                    .padding(horizontal = 15.dp, vertical = 6.dp)
             ) {
                 Text(
                     text = bannerMessage.orEmpty(),
-                    color = CopperAccent,
+                    color = CockpitColors.TextPrimary,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace
+                    fontWeight = FontWeight.SemiBold
                 )
             }
         }
 
-        // 3. Dual Virtual Spring-Return Joysticks + Center Flight Action Deck
-        Row(
+        // 5. Left Vertical Icon Rail (Takeoff/Land, Camera, Gyro Calibrate, Lights)
+        LeftFlightActionRail(
+            linkState = linkState,
+            flightRunning = flightRunning,
+            showLabels = settings.showHudLabels,
+            onTakeoffLand = { viewModel.triggerTakeoffLand() },
+            onSwitchCamera = { viewModel.toggleCamera() },
+            onCalibrateGyro = { viewModel.triggerGyroCalibration() },
+            onToggleLights = { viewModel.triggerLedToggle() },
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, bottom = 10.dp, top = 64.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Bottom
-        ) {
-            // Left Stick: Throttle (Y) + Yaw (X)
-            VirtualJoystickPad(
-                title = "THR / YAW",
-                valueX = touchSticks.yaw,
-                valueY = touchSticks.throttle,
-                deadzone = settings.deadzone,
-                hexReadout = "T:%02X Y:%02X".format(linkState.txThrottle, linkState.txYaw),
-                onMove = { x, y -> viewModel.updateLeftVirtualStick(yawX = x, throttleY = y) },
-                modifier = Modifier.size(196.dp)
-            )
+                .align(Alignment.CenterStart)
+                .padding(start = 10.dp, top = 54.dp, bottom = 10.dp)
+        )
 
-            // Center Deck: Takeoff/Land, Calibration, Camera Switch, Optical Flow, Modes
-            CenterTacticalDeck(
-                linkState = linkState,
-                settings = settings,
-                onTakeoffLand = { viewModel.triggerTakeoffLand() },
-                onCalibrateGyro = { viewModel.triggerGyroCalibration() },
-                onSwitchCamera = { viewModel.toggleCamera() },
-                onToggleOpticalFlow = { viewModel.setOpticalFlowEnabled(!settings.opticalFlowEnabled) },
-                onFlip360 = { viewModel.triggerFlip360() },
-                onToggleLed = { viewModel.triggerLedToggle() },
-                onToggleHeadless = { viewModel.setHeadlessMode(!settings.headlessMode) },
-                onToggleAltHold = { viewModel.setAltitudeHold(!settings.altitudeHold) },
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 12.dp)
-            )
+        // 6. Right Vertical Icon Rail (Position Hold, Altitude Hold, Compass Mode, 360 Flip, Quick Trim)
+        RightAssistActionRail(
+            linkState = linkState,
+            settings = settings,
+            flowState = flowState,
+            quickTrimOpen = showQuickTrimBar,
+            onToggleOpticalFlow = { viewModel.setOpticalFlowEnabled(!settings.opticalFlowEnabled) },
+            onToggleAltitudeHold = { viewModel.setAltitudeHold(!settings.altitudeHold) },
+            onToggleHeadless = { viewModel.setHeadlessMode(!settings.headlessMode) },
+            onFlip360 = { viewModel.triggerFlip360() },
+            onToggleQuickTrim = { showQuickTrimBar = !showQuickTrimBar },
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 10.dp, top = 54.dp, bottom = 10.dp)
+        )
 
-            // Right Stick: Pitch (Y) + Roll (X)
-            VirtualJoystickPad(
-                title = "PIT / ROL",
-                valueX = touchSticks.roll,
-                valueY = touchSticks.pitch,
-                deadzone = settings.deadzone,
-                hexReadout = "P:%02X R:%02X".format(linkState.txPitch, linkState.txRoll),
-                onMove = { x, y -> viewModel.updateRightVirtualStick(rollX = x, pitchY = y) },
-                modifier = Modifier.size(196.dp)
-            )
-        }
+        // 7. Left Thumb Gimbal Joystick (Výška & Otáčení)
+        AvionicsJoystickPad(
+            caption = "Výška · Otáčení",
+            isLeftStick = true,
+            valueX = touchSticks.yaw,
+            valueY = touchSticks.throttle,
+            deadzone = settings.deadzone,
+            accentColor = CockpitColors.AmberAccent,
+            onMove = { x, y -> viewModel.updateLeftVirtualStick(yawX = x, throttleY = y) },
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 78.dp, bottom = 10.dp)
+        )
 
-        // 4. Trim, Profile & Curve Tuning Drawer Overlay
+        // 8. Right Thumb Gimbal Joystick (Směr letu & Náklon)
+        AvionicsJoystickPad(
+            caption = "Směr · Náklon",
+            isLeftStick = false,
+            valueX = touchSticks.roll,
+            valueY = touchSticks.pitch,
+            deadzone = settings.deadzone,
+            accentColor = CockpitColors.CyanTelemetry,
+            onMove = { x, y -> viewModel.updateRightVirtualStick(rollX = x, pitchY = y) },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 78.dp, bottom = 10.dp)
+        )
+
+        // 9. Compact Floating Quick-Trim Pod at Bottom Center (optional live hover tuning)
         AnimatedVisibility(
-            visible = showTrimPanel,
+            visible = showQuickTrimBar,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(top = 54.dp, end = 12.dp, bottom = 12.dp)
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 12.dp)
         ) {
-            TrimAndProfilePanel(
+            QuickHoverTrimPod(
                 settings = settings,
-                autoTrimActive = autoTrimActive,
-                onSelectProfile = { viewModel.selectProfile(it) },
-                onRollTrimDelta = { viewModel.adjustRollTrim(it) },
-                onPitchTrimDelta = { viewModel.adjustPitchTrim(it) },
-                onYawTrimDelta = { viewModel.adjustYawTrim(it) },
-                onResetTrims = { viewModel.resetTrims() },
-                onAutoTrim = { viewModel.runAutoTrim3Seconds() },
-                onExpoChange = { viewModel.setExpo(it) },
-                onDeadzoneChange = { viewModel.setDeadzone(it) },
-                onMaxPowerChange = { viewModel.setMaxPowerPercent(it) },
-                onCheckUpdates = {
-                    showTrimPanel = false
-                    viewModel.checkUpdatesManual()
+                onRollDelta = { viewModel.adjustRollTrim(it) },
+                onPitchDelta = { viewModel.adjustPitchTrim(it) },
+                onOpenFullTrims = {
+                    showQuickTrimBar = false
+                    activeSettingsTab = SettingsTab.TRIMS
                 },
-                onClose = { showTrimPanel = false }
+                onClose = { showQuickTrimBar = false }
             )
         }
 
-        // 5. In-App OTA Update Modal Dialog (direct download & installation)
+        // 10. Full Czech Settings, Connection Diagnostics & Legend Modal
+        AnimatedVisibility(
+            visible = activeSettingsTab != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            val currentTab = activeSettingsTab
+            if (currentTab != null) {
+                SettingsModal(
+                    selectedTab = currentTab,
+                    onSelectTab = { activeSettingsTab = it },
+                    linkState = linkState,
+                    videoStats = videoStats,
+                    settings = settings,
+                    gamepadConnected = gamepadConnected,
+                    autoTrimActive = autoTrimActive,
+                    hasPendingUpdate = hasPendingUpdate,
+                    onReconnect = { viewModel.reconnectToDrone() },
+                    onOpenWifiSettings = { viewModel.openSystemWifiSettings() },
+                    onSelectProfile = { viewModel.selectProfile(it) },
+                    onMaxPowerChange = { viewModel.setMaxPowerPercent(it) },
+                    onExpoChange = { viewModel.setExpo(it) },
+                    onDeadzoneChange = { viewModel.setDeadzone(it) },
+                    onToggleAltitudeHold = { viewModel.setAltitudeHold(it) },
+                    onToggleOpticalFlow = { viewModel.setOpticalFlowEnabled(it) },
+                    onToggleHeadless = { viewModel.setHeadlessMode(it) },
+                    onToggleHudLabels = { viewModel.setShowHudLabels(it) },
+                    onToggleCrosshair = { viewModel.setShowCrosshair(it) },
+                    onRollTrimDelta = { viewModel.adjustRollTrim(it) },
+                    onPitchTrimDelta = { viewModel.adjustPitchTrim(it) },
+                    onYawTrimDelta = { viewModel.adjustYawTrim(it) },
+                    onAutoTrim = { viewModel.runAutoTrim3Seconds() },
+                    onResetTrims = { viewModel.resetTrims() },
+                    onCheckUpdates = { viewModel.checkUpdatesManual() },
+                    onClose = { activeSettingsTab = null }
+                )
+            }
+        }
+
+        // 11. In-App OTA Update Overlay
         AnimatedVisibility(
             visible = showUpdateModal,
             enter = fadeIn(),
@@ -292,156 +346,233 @@ fun FlightScreen(viewModel: FlightViewModel) {
 }
 
 @Composable
-private fun FullscreenVideoBackdrop(
+private fun CockpitVideoStage(
     frame: Bitmap?,
+    linkState: DroneLinkState,
     videoStats: VideoStreamStats,
-    flowState: OpticalFlowTelemetry
+    flowState: OpticalFlowTelemetry,
+    showCrosshair: Boolean,
+    onOpenWifiSettings: () -> Unit,
+    onOpenConnectionDetails: () -> Unit,
+    onOpenLegend: () -> Unit
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
         if (frame != null && !frame.isRecycled) {
             val imageBitmap = remember(frame) { frame.asImageBitmap() }
             Image(
                 bitmap = imageBitmap,
-                contentDescription = "Živý obraz dronu",
+                contentDescription = "Živý obraz z kamery dronu",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+        } else {
+            // Subtle atmospheric cockpit backdrop gradient when no camera stream yet
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                Color(0xFF101A28),
+                                CockpitColors.BgDeep
+                            )
+                        )
+                    )
+            )
         }
 
-        // Tactical crosshair + Optical Flow velocity vector overlay
+        // Subtle Avionics Center Reticle + Live Optical Flow Drift Vector
         Canvas(modifier = Modifier.fillMaxSize()) {
             val cx = size.width * 0.5f
             val cy = size.height * 0.5f
 
             if (frame == null) {
-                // Subtle grid when awaiting stream on bench
-                val step = 48.dp.toPx()
-                var x = step
-                while (x < size.width) {
-                    drawLine(
-                        color = Color(0x14C6784E),
-                        start = Offset(x, 0f),
-                        end = Offset(x, size.height),
-                        strokeWidth = 1f
-                    )
-                    x += step
-                }
-                var y = step
-                while (y < size.height) {
-                    drawLine(
-                        color = Color(0x14C6784E),
-                        start = Offset(0f, y),
-                        end = Offset(size.width, y),
-                        strokeWidth = 1f
-                    )
-                    y += step
-                }
+                // Faint horizon reference lines
+                drawLine(
+                    color = CockpitColors.BorderSubtle.copy(alpha = 0.45f),
+                    start = Offset(size.width * 0.28f, cy),
+                    end = Offset(size.width * 0.72f, cy),
+                    strokeWidth = 1f
+                )
             }
 
-            // Center HUD reticle
-            val r = 22.dp.toPx()
-            drawCircle(
-                color = CopperAccent.copy(alpha = 0.55f),
-                radius = r,
-                center = Offset(cx, cy),
-                style = Stroke(width = 1.5f)
-            )
-            drawLine(
-                color = CopperAccent.copy(alpha = 0.7f),
-                start = Offset(cx - r * 1.6f, cy),
-                end = Offset(cx - r * 0.6f, cy),
-                strokeWidth = 1.5f
-            )
-            drawLine(
-                color = CopperAccent.copy(alpha = 0.7f),
-                start = Offset(cx + r * 0.6f, cy),
-                end = Offset(cx + r * 1.6f, cy),
-                strokeWidth = 1.5f
-            )
-            drawLine(
-                color = CopperAccent.copy(alpha = 0.7f),
-                start = Offset(cx, cy - r * 1.6f),
-                end = Offset(cx, cy - r * 0.6f),
-                strokeWidth = 1.5f
-            )
-            drawLine(
-                color = CopperAccent.copy(alpha = 0.7f),
-                start = Offset(cx, cy + r * 0.6f),
-                end = Offset(cx, cy + r * 1.6f),
-                strokeWidth = 1.5f
-            )
+            if (showCrosshair) {
+                val r = 20.dp.toPx()
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.30f),
+                    radius = r,
+                    center = Offset(cx, cy),
+                    style = Stroke(width = 1.4f)
+                )
+                // 4 horizon brackets
+                drawLine(Color.White.copy(alpha = 0.50f), Offset(cx - r * 1.7f, cy), Offset(cx - r * 0.75f, cy), 1.6f, StrokeCap.Round)
+                drawLine(Color.White.copy(alpha = 0.50f), Offset(cx + r * 0.75f, cy), Offset(cx + r * 1.7f, cy), 1.6f, StrokeCap.Round)
+                drawLine(Color.White.copy(alpha = 0.50f), Offset(cx, cy - r * 1.5f), Offset(cx, cy - r * 0.75f), 1.6f, StrokeCap.Round)
+                drawLine(Color.White.copy(alpha = 0.50f), Offset(cx, cy + r * 0.75f), Offset(cx, cy + r * 1.5f), 1.6f, StrokeCap.Round)
+                drawCircle(color = CockpitColors.AmberAccent.copy(alpha = 0.8f), radius = 2.5f, center = Offset(cx, cy))
+            }
 
-            // Live Optical Flow displacement vector arrow
             if (flowState.active) {
-                val vx = (flowState.dxPixels * 14f).coerceIn(-90f, 90f)
-                val vy = (flowState.dyPixels * 14f).coerceIn(-90f, 90f)
+                val vx = (flowState.dxPixels * 14f).coerceIn(-85f, 85f)
+                val vy = (flowState.dyPixels * 14f).coerceIn(-85f, 85f)
                 drawLine(
-                    color = SignalGreen,
+                    color = CockpitColors.SignalOk,
                     start = Offset(cx, cy),
                     end = Offset(cx + vx, cy + vy),
-                    strokeWidth = 3f
+                    strokeWidth = 3f,
+                    cap = StrokeCap.Round
                 )
                 drawCircle(
-                    color = SignalGreen,
-                    radius = 4f,
+                    color = CockpitColors.SignalOk,
+                    radius = 4.5f,
                     center = Offset(cx + vx, cy + vy)
                 )
             }
         }
 
-        // Camera Switching Hold-Last-Frame Overlay
+        // Camera Switching Overlay
         if (videoStats.switchingCamera) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0x88070A0D)),
+                    .background(Color(0x7706090E)),
                 contentAlignment = Alignment.Center
             ) {
-                Box(
+                Row(
                     modifier = Modifier
-                        .background(HudPanelBg, RoundedCornerShape(6.dp))
-                        .border(1.dp, CopperAccent, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 18.dp, vertical = 10.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(CockpitColors.GlassSurfaceElevated)
+                        .border(1.dp, CockpitColors.CyanTelemetry, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    DroneIcons.CameraSwitch(
+                        isBottomCamera = linkState.activeCamera == ActiveCamera.BOTTOM,
+                        tint = CockpitColors.CyanTelemetry,
+                        modifier = Modifier.size(20.dp)
+                    )
                     Text(
-                        text = "PŘEPÍNÁM KAMERU…",
-                        color = CopperAccent,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
+                        text = "Přepínám kameru…",
+                        color = CockpitColors.TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
                     )
                 }
             }
         } else if (frame == null) {
+            // Compact center status card positioned in upper-center clear zone (never blocking joysticks)
             Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 74.dp)
             ) {
-                Text(
-                    text = "RTSP 192.168.1.1:7070/webcam · ${videoStats.statusText}",
-                    color = HudTextMuted,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp
-                )
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 310.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(CockpitColors.GlassSurface)
+                        .border(1.dp, CockpitColors.BorderSubtle, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val statusTint = if (linkState.linkAlive) CockpitColors.SignalOk else CockpitColors.AmberAccent
+                    DroneIcons.DroneConnection(
+                        connected = linkState.linkAlive,
+                        warning = linkState.telemetryWatchdogWarning,
+                        tint = statusTint,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Text(
+                        text = when {
+                            linkState.linkAlive -> "Spojeno s dronem · načítám obraz…"
+                            linkState.wifiBound -> "Wi-Fi připojena · zapni dron"
+                            else -> "Dron není připojen"
+                        },
+                        color = CockpitColors.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = if (linkState.linkAlive) {
+                            videoStats.statusText
+                        } else {
+                            "Zapni dron a připoj telefon k jeho Wi-Fi síti."
+                        },
+                        color = CockpitColors.TextSecondary,
+                        fontSize = 11.sp,
+                        textAlign = TextAlign.Center,
+                        lineHeight = 15.sp
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(top = 2.dp)
+                    ) {
+                        if (!linkState.wifiBound) {
+                            MiniCenterChip(
+                                text = "Nastavení Wi-Fi",
+                                accent = CockpitColors.AmberAccent,
+                                onClick = onOpenWifiSettings
+                            )
+                        } else {
+                            MiniCenterChip(
+                                text = "Stav spojení",
+                                accent = CockpitColors.SignalOk,
+                                onClick = onOpenConnectionDetails
+                            )
+                        }
+                        MiniCenterChip(
+                            text = "Legenda ikon",
+                            accent = CockpitColors.CyanTelemetry,
+                            onClick = onOpenLegend
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun TopOsdTelemetryBar(
+private fun MiniCenterChip(
+    text: String,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(accent.copy(alpha = 0.16f))
+            .border(1.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+    ) {
+        Text(
+            text = text,
+            color = CockpitColors.TextPrimary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+@Composable
+private fun TopCockpitBar(
     linkState: DroneLinkState,
     videoStats: VideoStreamStats,
-    flowState: OpticalFlowTelemetry,
     settings: FlightControlSettings,
     flightSeconds: Long,
     gamepadConnected: Boolean,
-    trimPanelOpen: Boolean,
     hasPendingUpdate: Boolean,
+    onOpenConnection: () -> Unit,
     onEmergencyStop: () -> Unit,
-    onToggleTrimPanel: () -> Unit,
-    onOpenUpdater: () -> Unit,
+    onCycleProfile: () -> Unit,
     onResetTimer: () -> Unit,
+    onOpenUpdater: () -> Unit,
+    onOpenLegend: () -> Unit,
+    onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -449,170 +580,194 @@ private fun TopOsdTelemetryBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        // Left OSD Telemetry Cluster
+        // LEFT POD: Clear Drone Connection Status + Camera Stream Status
         Row(
             modifier = Modifier
                 .weight(1f)
-                .background(HudPanelBg, RoundedCornerShape(6.dp))
-                .border(1.dp, HudBorderSubtle, RoundedCornerShape(6.dp))
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .height(42.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(CockpitColors.GlassSurface)
+                .border(1.dp, CockpitColors.BorderSubtle, RoundedCornerShape(11.dp))
+                .clickable(onClick = onOpenConnection)
+                .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val dotColor = when {
-                linkState.telemetryWatchdogWarning -> CrimsonBright
-                linkState.linkAlive -> SignalGreen
-                else -> CopperAccent
+            val connColor = when {
+                linkState.telemetryWatchdogWarning -> CockpitColors.DangerBright
+                linkState.linkAlive -> CockpitColors.SignalOk
+                else -> CockpitColors.AmberAccent
             }
-            Box(
-                modifier = Modifier
-                    .size(9.dp)
-                    .clip(CircleShape)
-                    .background(dotColor)
-            )
-            val linkLabel = when {
-                linkState.telemetryWatchdogWarning -> "LINK LOST"
-                linkState.linkAlive -> "LINK ${linkState.linkQualityPercent}% · ${linkState.boardSignature}"
-                linkState.wifiBound -> "WIFI OK · ČEKÁM 7099"
-                else -> "HLEDÁM AP 192.168.1.1"
-            }
-            Text(
-                text = linkLabel,
-                color = if (linkState.linkAlive) SignalGreen else HudTextPrimary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace
+            DroneIcons.DroneConnection(
+                connected = linkState.linkAlive,
+                warning = linkState.telemetryWatchdogWarning,
+                tint = connColor,
+                modifier = Modifier.size(21.dp)
             )
 
-            Text(
-                text = "VID:${videoStats.fps}fps L:${videoStats.rtpPacketsLost}",
-                color = HudTextMuted,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace
-            )
+            val connText = when {
+                linkState.telemetryWatchdogWarning -> "Výpadek spojení!"
+                linkState.linkAlive -> "Spojeno · ${linkState.linkQualityPercent} %"
+                linkState.wifiBound -> "Čekám na dron…"
+                else -> "Nepřipojeno"
+            }
 
-            if (flowState.active || flowState.pilotLockedOut) {
+            Column(modifier = Modifier.weight(1f, fill = false)) {
                 Text(
-                    text = if (flowState.pilotLockedOut) {
-                        "FLOW:LOCK600"
-                    } else {
-                        "FLOW:${flowState.rollCorrection}/${flowState.pitchCorrection}"
-                    },
-                    color = if (flowState.active) SignalGreen else CopperAccent,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace
+                    text = connText,
+                    color = if (linkState.linkAlive) CockpitColors.SignalOk else CockpitColors.TextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val subText = if (videoStats.streaming) {
+                    "${linkState.activeCamera.labelCs} · ${videoStats.fps} sn./s"
+                } else {
+                    "Klepni pro detail spojení"
+                }
+                Text(
+                    text = subText,
+                    color = CockpitColors.TextSecondary,
+                    fontSize = 9.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
             if (gamepadConnected) {
-                Text(
-                    text = "PAD",
-                    color = CopperAccent,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace
+                DroneIcons.Gamepad(
+                    tint = CockpitColors.CyanTelemetry,
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
 
-        Spacer(modifier = Modifier.width(10.dp))
+        Spacer(modifier = Modifier.width(8.dp))
 
-        // Unmissable Center Crimson EMERGENCY STOP Button
-        Button(
-            onClick = onEmergencyStop,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = CrimsonEmergency,
-                contentColor = Color.White
-            ),
-            shape = CutCornerShape(8.dp),
-            border = BorderStroke(2.dp, CrimsonBright),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-            modifier = Modifier.height(42.dp)
+        // CENTER SAFETY POD: Prominent Emergency Stop with custom octagon rotor-cut icon
+        Row(
+            modifier = Modifier
+                .height(42.dp)
+                .clip(CutCornerShape(9.dp))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(CockpitColors.DangerBright, CockpitColors.DangerRed)
+                    )
+                )
+                .border(1.5.dp, Color.White.copy(alpha = 0.55f), CutCornerShape(9.dp))
+                .clickable(onClick = onEmergencyStop)
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
+            DroneIcons.EmergencyStop(
+                tint = Color.White,
+                modifier = Modifier.size(20.dp)
+            )
             Text(
-                text = "EMERGENCY STOP",
+                text = "STOP MOTORŮ",
+                color = Color.White,
                 fontWeight = FontWeight.ExtraBold,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 13.sp,
-                letterSpacing = 1.sp
+                fontSize = 12.sp,
+                letterSpacing = 0.6.sp
             )
         }
 
-        Spacer(modifier = Modifier.width(10.dp))
+        Spacer(modifier = Modifier.width(8.dp))
 
-        // Right OSD Telemetry Cluster (Trims, Profile, Flight Timer, Trim Drawer Button)
+        // RIGHT POD: Flight Profile, Stopwatch, Update Badge, Legend Icon, Settings Icon
         Row(
             modifier = Modifier
                 .weight(1f)
-                .background(HudPanelBg, RoundedCornerShape(6.dp))
-                .border(1.dp, HudBorderSubtle, RoundedCornerShape(6.dp))
-                .padding(horizontal = 10.dp, vertical = 5.dp),
+                .height(42.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(CockpitColors.GlassSurface)
+                .border(1.dp, CockpitColors.BorderSubtle, RoundedCornerShape(11.dp))
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.End
         ) {
-            Text(
-                text = "${settings.activeProfile.labelCs.uppercase()} ${settings.maxPowerPercent}%",
-                color = CopperAccent,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = "TR R:%+d P:%+d Y:%+d".format(
-                    settings.rollTrim,
-                    settings.pitchTrim,
-                    settings.yawTrim
-                ),
-                color = HudTextPrimary,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace
-            )
-            Spacer(modifier = Modifier.width(8.dp))
+            // Flight Mode Pill (Interiér / Venku)
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(CockpitColors.CardSurface)
+                    .clickable(onClick = onCycleProfile)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                if (settings.activeProfile == FlightProfile.INDOOR) {
+                    DroneIcons.IndoorMode(tint = CockpitColors.AmberAccent, modifier = Modifier.size(15.dp))
+                } else {
+                    DroneIcons.OutdoorMode(tint = CockpitColors.AmberAccent, modifier = Modifier.size(15.dp))
+                }
+                Text(
+                    text = "${settings.activeProfile.labelCs} ${settings.maxPowerPercent}%",
+                    color = CockpitColors.TextPrimary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+
+            Spacer(modifier = Modifier.width(7.dp))
+
+            // Flight Timer
             val mins = flightSeconds / 60L
             val secs = flightSeconds % 60L
             Text(
                 text = "%02d:%02d".format(mins, secs),
-                color = if (flightSeconds >= 390L) CrimsonBright else SignalGreen,
+                color = if (flightSeconds >= 390L) CockpitColors.DangerBright else CockpitColors.SignalOk,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,
-                modifier = Modifier.clickable { onResetTimer() }
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClick = onResetTimer)
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
             )
-            Spacer(modifier = Modifier.width(8.dp))
+
+            Spacer(modifier = Modifier.width(6.dp))
+
             if (hasPendingUpdate) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(SignalGreen.copy(alpha = 0.22f))
-                        .border(1.dp, SignalGreen, RoundedCornerShape(4.dp))
-                        .clickable { onOpenUpdater() }
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                TopIconChip(
+                    borderColor = CockpitColors.SignalOk,
+                    bgColor = CockpitColors.SignalOkSoft,
+                    onClick = onOpenUpdater
                 ) {
-                    Text(
-                        text = "UPD ↑",
-                        color = SignalGreen,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace
+                    DroneIcons.UpdateDownload(
+                        tint = CockpitColors.SignalOk,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(5.dp))
             }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(if (trimPanelOpen) CopperAccent else Color(0xFF16202B))
-                    .border(1.dp, CopperAccent, RoundedCornerShape(4.dp))
-                    .clickable { onToggleTrimPanel() }
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
+
+            // Quick Legend Button
+            TopIconChip(
+                borderColor = CockpitColors.BorderHighlight,
+                bgColor = CockpitColors.CardSurface,
+                onClick = onOpenLegend
             ) {
-                Text(
-                    text = "TRIMY",
-                    color = if (trimPanelOpen) HudBackground else CopperAccent,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace
+                DroneIcons.LegendBook(
+                    tint = CockpitColors.CyanTelemetry,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.width(5.dp))
+
+            // Main Settings Menu Button
+            TopIconChip(
+                borderColor = CockpitColors.AmberAccent.copy(alpha = 0.8f),
+                bgColor = CockpitColors.CardSurfaceActive,
+                onClick = onOpenSettings
+            ) {
+                DroneIcons.SettingsSliders(
+                    tint = CockpitColors.AmberAccent,
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
@@ -620,29 +775,262 @@ private fun TopOsdTelemetryBar(
 }
 
 @Composable
-private fun VirtualJoystickPad(
-    title: String,
+private fun TopIconChip(
+    borderColor: Color,
+    bgColor: Color,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(30.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(bgColor)
+            .border(1.dp, borderColor, RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun LeftFlightActionRail(
+    linkState: DroneLinkState,
+    flightRunning: Boolean,
+    showLabels: Boolean,
+    onTakeoffLand: () -> Unit,
+    onSwitchCamera: () -> Unit,
+    onCalibrateGyro: () -> Unit,
+    onToggleLights: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isTakeoffPulse = (linkState.activeFlags1 and CooingDvGlProtocol.FLAG1_TAKEOFF_LAND) != 0
+    val isCalibrating = (linkState.activeFlags1 and CooingDvGlProtocol.FLAG1_CALIBRATE) != 0
+    val isLedPulse = (linkState.activeFlags1 and CooingDvGlProtocol.FLAG1_LIGHT_TOGGLE) != 0
+    val isBottomCam = linkState.activeCamera == ActiveCamera.BOTTOM
+
+    Column(
+        modifier = modifier
+            .width(58.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(CockpitColors.GlassSurface)
+            .border(1.dp, CockpitColors.BorderSubtle, RoundedCornerShape(14.dp))
+            .padding(vertical = 6.dp, horizontal = 5.dp)
+            .verticalScroll(rememberScrollState()),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        CockpitIconAction(
+            caption = if (flightRunning) "Přistát" else "Vzlet",
+            showLabel = showLabels,
+            active = flightRunning || isTakeoffPulse,
+            activeColor = CockpitColors.SignalOk,
+            onClick = onTakeoffLand
+        ) { tint ->
+            DroneIcons.TakeoffLand(
+                isFlying = flightRunning,
+                tint = tint,
+                modifier = Modifier.size(23.dp)
+            )
+        }
+
+        CockpitIconAction(
+            caption = if (isBottomCam) "Spodní" else "Přední",
+            showLabel = showLabels,
+            active = isBottomCam,
+            activeColor = CockpitColors.CyanTelemetry,
+            onClick = onSwitchCamera
+        ) { tint ->
+            DroneIcons.CameraSwitch(
+                isBottomCamera = isBottomCam,
+                tint = tint,
+                modifier = Modifier.size(23.dp)
+            )
+        }
+
+        CockpitIconAction(
+            caption = "Rovina",
+            showLabel = showLabels,
+            active = isCalibrating,
+            activeColor = CockpitColors.AmberAccent,
+            onClick = onCalibrateGyro
+        ) { tint ->
+            DroneIcons.GyroCalibrate(
+                tint = tint,
+                modifier = Modifier.size(23.dp)
+            )
+        }
+
+        CockpitIconAction(
+            caption = "Světla",
+            showLabel = showLabels,
+            active = isLedPulse,
+            activeColor = CockpitColors.AmberAccent,
+            onClick = onToggleLights
+        ) { tint ->
+            DroneIcons.DroneLights(
+                tint = tint,
+                modifier = Modifier.size(23.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun RightAssistActionRail(
+    linkState: DroneLinkState,
+    settings: FlightControlSettings,
+    flowState: OpticalFlowTelemetry,
+    quickTrimOpen: Boolean,
+    onToggleOpticalFlow: () -> Unit,
+    onToggleAltitudeHold: () -> Unit,
+    onToggleHeadless: () -> Unit,
+    onFlip360: () -> Unit,
+    onToggleQuickTrim: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isFlipActive = (linkState.activeFlags1 and CooingDvGlProtocol.FLAG1_FLIP_360) != 0
+    val hasNonZeroTrim = settings.rollTrim != 0 || settings.pitchTrim != 0 || settings.yawTrim != 0
+
+    Column(
+        modifier = modifier
+            .width(58.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(CockpitColors.GlassSurface)
+            .border(1.dp, CockpitColors.BorderSubtle, RoundedCornerShape(14.dp))
+            .padding(vertical = 6.dp, horizontal = 5.dp)
+            .verticalScroll(rememberScrollState()),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        CockpitIconAction(
+            caption = "Pozice",
+            showLabel = settings.showHudLabels,
+            active = settings.opticalFlowEnabled,
+            activeColor = if (flowState.active) CockpitColors.SignalOk else CockpitColors.CyanTelemetry,
+            onClick = onToggleOpticalFlow
+        ) { tint ->
+            DroneIcons.PositionHoldFlow(
+                tint = tint,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+
+        CockpitIconAction(
+            caption = "Výška",
+            showLabel = settings.showHudLabels,
+            active = settings.altitudeHold,
+            activeColor = CockpitColors.SignalOk,
+            onClick = onToggleAltitudeHold
+        ) { tint ->
+            DroneIcons.AltitudeHold(
+                tint = tint,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+
+        CockpitIconAction(
+            caption = "Směr",
+            showLabel = settings.showHudLabels,
+            active = settings.headlessMode,
+            activeColor = CockpitColors.AmberAccent,
+            onClick = onToggleHeadless
+        ) { tint ->
+            DroneIcons.CompassHeadless(
+                tint = tint,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+
+        CockpitIconAction(
+            caption = "Přemet",
+            showLabel = settings.showHudLabels,
+            active = isFlipActive,
+            activeColor = CockpitColors.AmberAccent,
+            onClick = onFlip360
+        ) { tint ->
+            DroneIcons.AcroFlip360(
+                tint = tint,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+
+        CockpitIconAction(
+            caption = "Vyvážit",
+            showLabel = settings.showHudLabels,
+            active = quickTrimOpen || hasNonZeroTrim,
+            activeColor = CockpitColors.CyanTelemetry,
+            onClick = onToggleQuickTrim
+        ) { tint ->
+            DroneIcons.TrimCrosshair(
+                tint = tint,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun CockpitIconAction(
+    caption: String,
+    showLabel: Boolean,
+    active: Boolean,
+    activeColor: Color,
+    onClick: () -> Unit,
+    icon: @Composable (Color) -> Unit
+) {
+    val bg = if (active) activeColor.copy(alpha = 0.20f) else CockpitColors.CardSurface.copy(alpha = 0.85f)
+    val border = if (active) activeColor else CockpitColors.BorderSubtle
+    val iconColor = if (active) activeColor else CockpitColors.TextPrimary
+    val captionColor = if (active) activeColor else CockpitColors.TextSecondary
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = if (showLabel) 5.dp else 8.dp, horizontal = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        icon(iconColor)
+        if (showLabel) {
+            Text(
+                text = caption,
+                color = captionColor,
+                fontSize = 9.sp,
+                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun AvionicsJoystickPad(
+    caption: String,
+    isLeftStick: Boolean,
     valueX: Float,
     valueY: Float,
     deadzone: Float,
-    hexReadout: String,
+    accentColor: Color,
     onMove: (Float, Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
 
     Column(
+        modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text(
-            text = "$title  [$hexReadout]",
-            color = HudTextMuted,
-            fontSize = 10.sp,
-            fontFamily = FontFamily.Monospace
-        )
-        Spacer(modifier = Modifier.height(3.dp))
         Box(
-            modifier = modifier
+            modifier = Modifier
+                .size(168.dp)
                 .onSizeChanged { boxSize = it }
                 .pointerInput(Unit) {
                     awaitEachGesture {
@@ -657,7 +1045,7 @@ private fun VirtualJoystickPad(
                             val maxRadius = (minOf(w, h) * 0.42f).coerceAtLeast(1f)
 
                             var dx = (pos.x - cx) / maxRadius
-                            var dy = (cy - pos.y) / maxRadius // Up is +1.0
+                            var dy = (cy - pos.y) / maxRadius
                             val mag = hypot(dx, dy)
                             if (mag > 1f) {
                                 dx /= mag
@@ -673,7 +1061,6 @@ private fun VirtualJoystickPad(
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull { it.id == pointerId }
                             if (change == null || !change.pressed) {
-                                // Immediate spring-return to neutral center (0x80)
                                 onMove(0f, 0f)
                                 break
                             }
@@ -686,422 +1073,306 @@ private fun VirtualJoystickPad(
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val cx = size.width * 0.5f
                 val cy = size.height * 0.5f
-                val maxR = minOf(size.width, size.height) * 0.44f
+                val maxR = minOf(size.width, size.height) * 0.45f
+                val deflected = hypot(valueX, valueY) > deadzone
 
-                // Outer ring
+                // 1. Translucent multi-stop radial gimbal bowl
                 drawCircle(
-                    color = Color(0x66070A0D),
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0x990D1520),
+                            Color(0xCC080C12)
+                        ),
+                        center = Offset(cx, cy),
+                        radius = maxR
+                    ),
                     radius = maxR,
                     center = Offset(cx, cy)
                 )
+
+                // 2. Outer precision bezel ring
                 drawCircle(
-                    color = CopperAccent.copy(alpha = 0.70f),
+                    color = if (deflected) accentColor.copy(alpha = 0.85f) else CockpitColors.BorderHighlight,
                     radius = maxR,
                     center = Offset(cx, cy),
-                    style = Stroke(width = 2f)
+                    style = Stroke(width = 2.2f)
                 )
 
-                // Deadzone ring
-                val dzRadius = maxR * deadzone.coerceIn(0.02f, 0.35f)
+                // 3. 24 radial degree ticks around perimeter
+                for (i in 0 until 24) {
+                    val angleRad = (i * 15.0) * PI / 180.0
+                    val isCardinal = i % 6 == 0
+                    val innerR = if (isCardinal) maxR * 0.86f else maxR * 0.91f
+                    val outerR = maxR * 0.97f
+                    drawLine(
+                        color = if (isCardinal) {
+                            accentColor.copy(alpha = 0.70f)
+                        } else {
+                            CockpitColors.BorderSubtle.copy(alpha = 0.85f)
+                        },
+                        start = Offset(
+                            cx + (innerR * cos(angleRad)).toFloat(),
+                            cy + (innerR * sin(angleRad)).toFloat()
+                        ),
+                        end = Offset(
+                            cx + (outerR * cos(angleRad)).toFloat(),
+                            cy + (outerR * sin(angleRad)).toFloat()
+                        ),
+                        strokeWidth = if (isCardinal) 2f else 1.2f,
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                // 4. Subtle directional chevrons inside ring
+                val chevDist = maxR * 0.74f
+                val chevSize = 4.5.dp.toPx()
+                val hintCol = CockpitColors.TextMuted.copy(alpha = 0.65f)
+                // Top chevron
+                val topPath = Path().apply {
+                    moveTo(cx - chevSize, cy - chevDist + chevSize * 0.7f)
+                    lineTo(cx, cy - chevDist - chevSize * 0.4f)
+                    lineTo(cx + chevSize, cy - chevDist + chevSize * 0.7f)
+                }
+                drawPath(topPath, hintCol, style = Stroke(width = 1.8f, cap = StrokeCap.Round))
+                // Bottom chevron
+                val botPath = Path().apply {
+                    moveTo(cx - chevSize, cy + chevDist - chevSize * 0.7f)
+                    lineTo(cx, cy + chevDist + chevSize * 0.4f)
+                    lineTo(cx + chevSize, cy + chevDist - chevSize * 0.7f)
+                }
+                drawPath(botPath, hintCol, style = Stroke(width = 1.8f, cap = StrokeCap.Round))
+
+                if (isLeftStick) {
+                    // Curved yaw arcs left/right
+                    drawArc(
+                        color = hintCol,
+                        startAngle = 160f,
+                        sweepAngle = 40f,
+                        useCenter = false,
+                        topLeft = Offset(cx - chevDist, cy - chevDist),
+                        size = androidx.compose.ui.geometry.Size(chevDist * 2f, chevDist * 2f),
+                        style = Stroke(width = 1.8f, cap = StrokeCap.Round)
+                    )
+                    drawArc(
+                        color = hintCol,
+                        startAngle = -20f,
+                        sweepAngle = 40f,
+                        useCenter = false,
+                        topLeft = Offset(cx - chevDist, cy - chevDist),
+                        size = androidx.compose.ui.geometry.Size(chevDist * 2f, chevDist * 2f),
+                        style = Stroke(width = 1.8f, cap = StrokeCap.Round)
+                    )
+                } else {
+                    // Left/right roll chevrons
+                    val leftPath = Path().apply {
+                        moveTo(cx - chevDist + chevSize * 0.7f, cy - chevSize)
+                        lineTo(cx - chevDist - chevSize * 0.4f, cy)
+                        lineTo(cx - chevDist + chevSize * 0.7f, cy + chevSize)
+                    }
+                    drawPath(leftPath, hintCol, style = Stroke(width = 1.8f, cap = StrokeCap.Round))
+                    val rightPath = Path().apply {
+                        moveTo(cx + chevDist - chevSize * 0.7f, cy - chevSize)
+                        lineTo(cx + chevDist + chevSize * 0.4f, cy)
+                        lineTo(cx + chevDist - chevSize * 0.7f, cy + chevSize)
+                    }
+                    drawPath(rightPath, hintCol, style = Stroke(width = 1.8f, cap = StrokeCap.Round))
+                }
+
+                // 5. Deadzone ring + fine center crosshair
+                val dzRadius = maxR * deadzone.coerceIn(0.04f, 0.30f)
                 drawCircle(
-                    color = HudBorderSubtle,
+                    color = CockpitColors.BorderHighlight.copy(alpha = 0.55f),
                     radius = dzRadius,
                     center = Offset(cx, cy),
                     style = Stroke(
                         width = 1.2f,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f))
                     )
                 )
-
-                // Axis crosshairs
                 drawLine(
-                    color = HudBorderSubtle,
-                    start = Offset(cx - maxR, cy),
-                    end = Offset(cx + maxR, cy),
+                    color = CockpitColors.BorderSubtle.copy(alpha = 0.55f),
+                    start = Offset(cx - maxR * 0.55f, cy),
+                    end = Offset(cx + maxR * 0.55f, cy),
                     strokeWidth = 1f
                 )
                 drawLine(
-                    color = HudBorderSubtle,
-                    start = Offset(cx, cy - maxR),
-                    end = Offset(cx, cy + maxR),
+                    color = CockpitColors.BorderSubtle.copy(alpha = 0.55f),
+                    start = Offset(cx, cy - maxR * 0.55f),
+                    end = Offset(cx, cy + maxR * 0.55f),
                     strokeWidth = 1f
                 )
 
-                // Active stick vector & thumb puck
-                val knobX = cx + valueX * (maxR * 0.88f)
-                val knobY = cy - valueY * (maxR * 0.88f)
-                drawLine(
-                    color = CopperAccent,
-                    start = Offset(cx, cy),
-                    end = Offset(knobX, knobY),
-                    strokeWidth = 3f
-                )
+                // 6. Active vector stem + 3-layer tactile thumbstick knob
+                val knobX = cx + valueX * (maxR * 0.84f)
+                val knobY = cy - valueY * (maxR * 0.84f)
+                if (deflected) {
+                    drawLine(
+                        color = accentColor.copy(alpha = 0.85f),
+                        start = Offset(cx, cy),
+                        end = Offset(knobX, knobY),
+                        strokeWidth = 3.2f,
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                // Soft halo
                 drawCircle(
-                    color = CopperDim,
+                    color = accentColor.copy(alpha = if (deflected) 0.30f else 0.14f),
                     radius = 24.dp.toPx(),
                     center = Offset(knobX, knobY)
                 )
+                // Dark machined cap
                 drawCircle(
-                    color = CopperAccent,
-                    radius = 16.dp.toPx(),
+                    color = Color(0xFF141E2B),
+                    radius = 18.dp.toPx(),
+                    center = Offset(knobX, knobY)
+                )
+                // Crisp outer ring on thumb cap
+                drawCircle(
+                    color = accentColor,
+                    radius = 18.dp.toPx(),
+                    center = Offset(knobX, knobY),
+                    style = Stroke(width = 2.4f)
+                )
+                // Inner grip core
+                drawCircle(
+                    color = accentColor.copy(alpha = 0.85f),
+                    radius = 6.dp.toPx(),
                     center = Offset(knobX, knobY)
                 )
             }
         }
-    }
-}
 
-@Composable
-private fun CenterTacticalDeck(
-    linkState: DroneLinkState,
-    settings: FlightControlSettings,
-    onTakeoffLand: () -> Unit,
-    onCalibrateGyro: () -> Unit,
-    onSwitchCamera: () -> Unit,
-    onToggleOpticalFlow: () -> Unit,
-    onFlip360: () -> Unit,
-    onToggleLed: () -> Unit,
-    onToggleHeadless: () -> Unit,
-    onToggleAltHold: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val isCalibrating = (linkState.activeFlags1 and CooingDvGlProtocol.FLAG1_CALIBRATE) != 0
-    val isTakeoffActive = (linkState.activeFlags1 and CooingDvGlProtocol.FLAG1_TAKEOFF_LAND) != 0
-
-    Column(
-        modifier = modifier
-            .background(HudPanelBg, RoundedCornerShape(8.dp))
-            .border(1.dp, HudBorderSubtle, RoundedCornerShape(8.dp))
-            .padding(horizontal = 8.dp, vertical = 7.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        // Primary Row: Takeoff/Land + Camera Switch + Gyro Calibrate
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            HudCommandButton(
-                label = "VZLET / PŘISTÁT",
-                active = isTakeoffActive,
-                activeColor = SignalGreen,
-                onClick = onTakeoffLand,
-                modifier = Modifier.weight(1.15f)
-            )
-            HudCommandButton(
-                label = if (linkState.activeCamera == ActiveCamera.FRONT) "KAM: PŘEDNÍ" else "KAM: SPODNÍ",
-                active = linkState.activeCamera == ActiveCamera.BOTTOM,
-                activeColor = CopperAccent,
-                onClick = onSwitchCamera,
-                modifier = Modifier.weight(1f)
-            )
-            HudCommandButton(
-                label = if (isCalibrating) "KALIBRUJI…" else "KALIBRACE",
-                active = isCalibrating,
-                activeColor = CopperAccent,
-                onClick = onCalibrateGyro,
-                modifier = Modifier.weight(0.95f)
-            )
-        }
-
-        // Secondary Row: Optical Flow, Altitude Hold, Headless, 360 Flip, LED
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            HudCommandButton(
-                label = "OPT-FLOW",
-                active = settings.opticalFlowEnabled,
-                activeColor = SignalGreen,
-                onClick = onToggleOpticalFlow,
-                modifier = Modifier.weight(1.1f)
-            )
-            HudCommandButton(
-                label = "ALT HOLD",
-                active = settings.altitudeHold,
-                activeColor = SignalGreen,
-                onClick = onToggleAltHold,
-                modifier = Modifier.weight(1f)
-            )
-            HudCommandButton(
-                label = "HEADLESS",
-                active = settings.headlessMode,
-                activeColor = CopperAccent,
-                onClick = onToggleHeadless,
-                modifier = Modifier.weight(1f)
-            )
-            HudCommandButton(
-                label = "360°",
-                active = (linkState.activeFlags1 and CooingDvGlProtocol.FLAG1_FLIP_360) != 0,
-                activeColor = CopperAccent,
-                onClick = onFlip360,
-                modifier = Modifier.weight(0.75f)
-            )
-            HudCommandButton(
-                label = "LED",
-                active = (linkState.activeFlags1 and CooingDvGlProtocol.FLAG1_LIGHT_TOGGLE) != 0,
-                activeColor = CopperAccent,
-                onClick = onToggleLed,
-                modifier = Modifier.weight(0.7f)
-            )
-        }
-    }
-}
-
-@Composable
-private fun HudCommandButton(
-    label: String,
-    active: Boolean,
-    activeColor: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val bg = if (active) activeColor.copy(alpha = 0.24f) else Color(0xFF101720)
-    val border = if (active) activeColor else CopperAccent.copy(alpha = 0.55f)
-    val textCol = if (active) activeColor else HudTextPrimary
-
-    Box(
-        modifier = modifier
-            .height(34.dp)
-            .clip(RoundedCornerShape(5.dp))
-            .background(bg)
-            .border(1.dp, border, RoundedCornerShape(5.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 4.dp),
-        contentAlignment = Alignment.Center
-    ) {
         Text(
-            text = label,
-            color = textCol,
+            text = caption,
+            color = CockpitColors.TextSecondary,
             fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            fontFamily = FontFamily.Monospace,
-            textAlign = TextAlign.Center,
-            maxLines = 1
+            fontWeight = FontWeight.Medium
         )
     }
 }
 
 @Composable
-private fun TrimAndProfilePanel(
+private fun QuickHoverTrimPod(
     settings: FlightControlSettings,
-    autoTrimActive: Boolean,
-    onSelectProfile: (FlightProfile) -> Unit,
-    onRollTrimDelta: (Int) -> Unit,
-    onPitchTrimDelta: (Int) -> Unit,
-    onYawTrimDelta: (Int) -> Unit,
-    onResetTrims: () -> Unit,
-    onAutoTrim: () -> Unit,
-    onExpoChange: (Float) -> Unit,
-    onDeadzoneChange: (Float) -> Unit,
-    onMaxPowerChange: (Int) -> Unit,
-    onCheckUpdates: () -> Unit,
+    onRollDelta: (Int) -> Unit,
+    onPitchDelta: (Int) -> Unit,
+    onOpenFullTrims: () -> Unit,
     onClose: () -> Unit
 ) {
-    Surface(
-        color = Color(0xF20A0F15),
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, CopperAccent),
+    Column(
         modifier = Modifier
-            .width(308.dp)
-            .fillMaxHeight()
+            .width(236.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(CockpitColors.GlassSurfaceElevated)
+            .border(1.dp, CockpitColors.CyanTelemetry.copy(alpha = 0.8f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(12.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Text(
+                text = "Rychlé vyvážení letu",
+                color = CockpitColors.TextPrimary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "TRIMY & LETOVÉ KŘIVKY (ULOŽENO)",
-                    color = CopperAccent,
+                    text = "Více…",
+                    color = CockpitColors.CyanTelemetry,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clickable(onClick = onOpenFullTrims)
+                )
+                Text(
+                    text = "✕",
+                    color = CockpitColors.TextSecondary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace
-                )
-                Text(
-                    text = "ZAVŘÍT ✕",
-                    color = HudTextMuted,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.clickable { onClose() }
+                    modifier = Modifier.clickable(onClick = onClose)
                 )
             }
-
-            // Profile switcher (Interiér / Venku)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                FlightProfile.entries.forEach { profile ->
-                    HudCommandButton(
-                        label = "PROFIL: ${profile.labelCs.uppercase()}",
-                        active = settings.activeProfile == profile,
-                        activeColor = CopperAccent,
-                        onClick = { onSelectProfile(profile) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
-            TrimAxisRow("ROLL TRIM", settings.rollTrim, onRollTrimDelta)
-            TrimAxisRow("PITCH TRIM", settings.pitchTrim, onPitchTrimDelta)
-            TrimAxisRow("YAW TRIM", settings.yawTrim, onYawTrimDelta)
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                HudCommandButton(
-                    label = if (autoTrimActive) "MĚŘÍM 3s…" else "AUTO-TRIM (3s)",
-                    active = autoTrimActive,
-                    activeColor = SignalGreen,
-                    onClick = onAutoTrim,
-                    modifier = Modifier.weight(1f)
-                )
-                HudCommandButton(
-                    label = "NULOVAT TRIMY",
-                    active = false,
-                    activeColor = CopperAccent,
-                    onClick = onResetTrims,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            // Max Power (10..100%)
-            Text(
-                text = "MAX VÝKON: ${settings.maxPowerPercent} %",
-                color = HudTextPrimary,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace
-            )
-            Slider(
-                value = settings.maxPowerPercent.toFloat(),
-                onValueChange = { onMaxPowerChange(it.roundToInt()) },
-                valueRange = 10f..100f,
-                colors = SliderDefaults.colors(
-                    thumbColor = CopperAccent,
-                    activeTrackColor = CopperAccent,
-                    inactiveTrackColor = HudBorderSubtle
-                ),
-                modifier = Modifier.height(24.dp)
-            )
-
-            // Cubic Expo (0..100%)
-            Text(
-                text = "EXPO KŘIVKA: ${(settings.expo * 100).roundToInt()} %",
-                color = HudTextPrimary,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace
-            )
-            Slider(
-                value = settings.expo,
-                onValueChange = onExpoChange,
-                valueRange = 0f..1f,
-                colors = SliderDefaults.colors(
-                    thumbColor = CopperAccent,
-                    activeTrackColor = CopperAccent,
-                    inactiveTrackColor = HudBorderSubtle
-                ),
-                modifier = Modifier.height(24.dp)
-            )
-
-            // Deadzone (0..25%)
-            Text(
-                text = "DEADZONE: ${(settings.deadzone * 100).roundToInt()} %",
-                color = HudTextPrimary,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace
-            )
-            Slider(
-                value = settings.deadzone,
-                onValueChange = onDeadzoneChange,
-                valueRange = 0f..0.25f,
-                colors = SliderDefaults.colors(
-                    thumbColor = CopperAccent,
-                    activeTrackColor = CopperAccent,
-                    inactiveTrackColor = HudBorderSubtle
-                ),
-                modifier = Modifier.height(24.dp)
-            )
-
-            Spacer(modifier = Modifier.height(4.dp))
-            HudCommandButton(
-                label = "OVĚŘIT AKTUALIZACI (v${BuildConfig.VERSION_NAME} #${BuildConfig.VERSION_CODE})",
-                active = false,
-                activeColor = SignalGreen,
-                onClick = onCheckUpdates,
-                modifier = Modifier.fillMaxWidth()
-            )
         }
+
+        QuickTrimMiniRow(
+            label = "Do stran",
+            value = settings.rollTrim,
+            leftSymbol = "◄",
+            rightSymbol = "►",
+            onLeft = { onRollDelta(-1) },
+            onRight = { onRollDelta(+1) }
+        )
+        QuickTrimMiniRow(
+            label = "Vpřed/vzad",
+            value = settings.pitchTrim,
+            leftSymbol = "▼",
+            rightSymbol = "▲",
+            onLeft = { onPitchDelta(-1) },
+            onRight = { onPitchDelta(+1) }
+        )
     }
 }
 
 @Composable
-private fun TrimAxisRow(
+private fun QuickTrimMiniRow(
     label: String,
     value: Int,
-    onDelta: (Int) -> Unit
+    leftSymbol: String,
+    rightSymbol: String,
+    onLeft: () -> Unit,
+    onRight: () -> Unit
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color(0xFF101720), RoundedCornerShape(5.dp))
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Text(
             text = label,
-            color = HudTextMuted,
-            fontSize = 10.sp,
-            fontFamily = FontFamily.Monospace,
-            modifier = Modifier.width(84.dp)
+            color = CockpitColors.TextSecondary,
+            fontSize = 11.sp,
+            modifier = Modifier.width(74.dp)
         )
         Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            SmallStepBtn("-5") { onDelta(-5) }
-            SmallStepBtn("-1") { onDelta(-1) }
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(CockpitColors.CardSurfaceActive)
+                    .border(1.dp, CockpitColors.BorderHighlight, RoundedCornerShape(6.dp))
+                    .clickable(onClick = onLeft),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(text = leftSymbol, color = CockpitColors.TextPrimary, fontSize = 11.sp)
+            }
             Text(
-                text = "%+03d".format(value),
-                color = if (value == 0) HudTextPrimary else CopperAccent,
-                fontSize = 11.sp,
+                text = "%+d".format(value),
+                color = if (value == 0) CockpitColors.TextPrimary else CockpitColors.AmberAccent,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.width(42.dp)
+                modifier = Modifier.width(34.dp)
             )
-            SmallStepBtn("+1") { onDelta(+1) }
-            SmallStepBtn("+5") { onDelta(+5) }
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(CockpitColors.CardSurfaceActive)
+                    .border(1.dp, CockpitColors.BorderHighlight, RoundedCornerShape(6.dp))
+                    .clickable(onClick = onRight),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(text = rightSymbol, color = CockpitColors.TextPrimary, fontSize = 11.sp)
+            }
         }
-    }
-}
-
-@Composable
-private fun SmallStepBtn(text: String, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(Color(0xFF1A2533))
-            .border(1.dp, CopperAccent.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 7.dp, vertical = 3.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = text,
-            color = HudTextPrimary,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            fontFamily = FontFamily.Monospace
-        )
     }
 }
 
@@ -1115,14 +1386,14 @@ private fun InAppUpdateOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xB8070A0D))
+            .background(Color(0xC004070B))
             .clickable(enabled = false) {},
         contentAlignment = Alignment.Center
     ) {
         Surface(
-            color = Color(0xFA0B1016),
-            shape = RoundedCornerShape(10.dp),
-            border = BorderStroke(1.5.dp, CopperAccent),
+            color = CockpitColors.GlassSurfaceElevated,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.5.dp, CockpitColors.AmberAccent),
             modifier = Modifier
                 .width(420.dp)
                 .padding(16.dp)
@@ -1134,63 +1405,59 @@ private fun InAppUpdateOverlay(
                 when (state) {
                     is UpdateUiState.Checking -> {
                         Text(
-                            text = "KONTROLA AKTUALIZACE…",
-                            color = CopperAccent,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
+                            text = "Kontroluji dostupnost aktualizace…",
+                            color = CockpitColors.AmberAccent,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
                         )
                         LinearProgressIndicator(
-                            color = CopperAccent,
-                            trackColor = HudBorderSubtle,
+                            color = CockpitColors.AmberAccent,
+                            trackColor = CockpitColors.BorderSubtle,
                             modifier = Modifier.fillMaxWidth()
                         )
                         Text(
-                            text = "Dotazuji GitHub Releases (${BuildConfig.GITHUB_REPO})…",
-                            color = HudTextMuted,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace
+                            text = "Ověřuji nejnovější vydání na GitHubu (${BuildConfig.GITHUB_REPO})…",
+                            color = CockpitColors.TextSecondary,
+                            fontSize = 12.sp
                         )
                     }
 
                     is UpdateUiState.UpdateAvailable -> {
                         Text(
-                            text = "DOSTUPNÁ AKTUALIZACE APLIKACE",
-                            color = SignalGreen,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
+                            text = "Je dostupná nová verze aplikace",
+                            color = CockpitColors.SignalOk,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Nainstalováno: v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})\n" +
-                                "Nová verze:    v${state.info.versionName} (#${state.info.versionCode})",
-                            color = HudTextPrimary,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace
+                            text = "Nainstalováno: ${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})\n" +
+                                "Nová verze: ${state.info.versionName} (#${state.info.versionCode})",
+                            color = CockpitColors.TextPrimary,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp
                         )
                         if (state.info.notes.isNotBlank()) {
                             Text(
                                 text = state.info.notes,
-                                color = HudTextMuted,
-                                fontSize = 10.sp,
-                                fontFamily = FontFamily.Monospace
+                                color = CockpitColors.TextSecondary,
+                                fontSize = 11.sp
                             )
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            HudCommandButton(
-                                label = "POZDĚJI",
-                                active = false,
-                                activeColor = CopperAccent,
+                            DialogButton(
+                                label = "Později",
+                                primary = false,
+                                accent = CockpitColors.BorderHighlight,
                                 onClick = onDismiss,
                                 modifier = Modifier.weight(1f)
                             )
-                            HudCommandButton(
-                                label = "AKTUALIZOVAT V APLIKACI",
-                                active = true,
-                                activeColor = SignalGreen,
+                            DialogButton(
+                                label = "Stáhnout a nainstalovat",
+                                primary = true,
+                                accent = CockpitColors.SignalOk,
                                 onClick = { onStartUpdate(state.info) },
                                 modifier = Modifier.weight(1.6f)
                             )
@@ -1199,31 +1466,29 @@ private fun InAppUpdateOverlay(
 
                     is UpdateUiState.Downloading -> {
                         Text(
-                            text = "STAHUJI AKTUALIZACI v${state.info.versionName}…",
-                            color = CopperAccent,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
+                            text = "Stahuji aktualizaci ${state.info.versionName}…",
+                            color = CockpitColors.AmberAccent,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
                         )
                         if (state.totalBytes > 0L) {
                             LinearProgressIndicator(
                                 progress = { (state.progressPercent / 100f).coerceIn(0f, 1f) },
-                                color = SignalGreen,
-                                trackColor = HudBorderSubtle,
+                                color = CockpitColors.SignalOk,
+                                trackColor = CockpitColors.BorderSubtle,
                                 modifier = Modifier.fillMaxWidth()
                             )
                             val dlMb = state.downloadedBytes / (1024f * 1024f)
                             val totMb = state.totalBytes / (1024f * 1024f)
                             Text(
-                                text = "${state.progressPercent} %  (%.2f / %.2f MB) · SHA-256 kontrola".format(dlMb, totMb),
-                                color = HudTextPrimary,
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace
+                                text = "${state.progressPercent} %  (%.2f / %.2f MB) · kontrola integrity".format(dlMb, totMb),
+                                color = CockpitColors.TextPrimary,
+                                fontSize = 12.sp
                             )
                         } else {
                             LinearProgressIndicator(
-                                color = SignalGreen,
-                                trackColor = HudBorderSubtle,
+                                color = CockpitColors.SignalOk,
+                                trackColor = CockpitColors.BorderSubtle,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -1231,22 +1496,21 @@ private fun InAppUpdateOverlay(
 
                     is UpdateUiState.AwaitingInstallPermission -> {
                         Text(
-                            text = "POVOL INSTALACI Z TÉTO APLIKACE",
-                            color = CopperAccent,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
+                            text = "Povol instalaci aktualizace",
+                            color = CockpitColors.AmberAccent,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "APK v${state.info.versionName} je staženo a ověřeno. Povol instalaci neznámých aplikací pro Wolfie Drone a pokračuj.",
-                            color = HudTextPrimary,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace
+                            text = "Balíček ${state.info.versionName} je stažen a ověřen. Povol v systému instalaci pro Wolfie Drone a pokračuj.",
+                            color = CockpitColors.TextPrimary,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
                         )
-                        HudCommandButton(
-                            label = "POVOLIT A NAINSTALOVAT",
-                            active = true,
-                            activeColor = SignalGreen,
+                        DialogButton(
+                            label = "Povolit a nainstalovat",
+                            primary = true,
+                            accent = CockpitColors.SignalOk,
                             onClick = onRetryInstall,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -1254,33 +1518,31 @@ private fun InAppUpdateOverlay(
 
                     is UpdateUiState.ReadyToInstall -> {
                         Text(
-                            text = "AKTUALIZACE PŘIPRAVENA K INSTALACI",
-                            color = SignalGreen,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
+                            text = "Aktualizace připravena k instalaci",
+                            color = CockpitColors.SignalOk,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Balíček v${state.info.versionName} (#${state.info.versionCode}) je stažen a kryptograficky ověřen.",
-                            color = HudTextPrimary,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace
+                            text = "Verze ${state.info.versionName} (#${state.info.versionCode}) je připravena.",
+                            color = CockpitColors.TextPrimary,
+                            fontSize = 12.sp
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            HudCommandButton(
-                                label = "ZAVŘÍT",
-                                active = false,
-                                activeColor = CopperAccent,
+                            DialogButton(
+                                label = "Zavřít",
+                                primary = false,
+                                accent = CockpitColors.BorderHighlight,
                                 onClick = onDismiss,
                                 modifier = Modifier.weight(1f)
                             )
-                            HudCommandButton(
-                                label = "SPUSTIT INSTALACI",
-                                active = true,
-                                activeColor = SignalGreen,
+                            DialogButton(
+                                label = "Spustit instalaci",
+                                primary = true,
+                                accent = CockpitColors.SignalOk,
                                 onClick = onRetryInstall,
                                 modifier = Modifier.weight(1.5f)
                             )
@@ -1289,22 +1551,20 @@ private fun InAppUpdateOverlay(
 
                     is UpdateUiState.UpToDate -> {
                         Text(
-                            text = "APLIKACE JE AKTUÁLNÍ",
-                            color = SignalGreen,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
+                            text = "Aplikace je aktuální",
+                            color = CockpitColors.SignalOk,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Běží nejnovější sestavení v${state.currentVersionName} (#${state.currentVersionCode}).",
-                            color = HudTextPrimary,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace
+                            text = "Používáš nejnovější verzi ${state.currentVersionName} (#${state.currentVersionCode}).",
+                            color = CockpitColors.TextPrimary,
+                            fontSize = 12.sp
                         )
-                        HudCommandButton(
-                            label = "OK",
-                            active = false,
-                            activeColor = CopperAccent,
+                        DialogButton(
+                            label = "Hotovo",
+                            primary = false,
+                            accent = CockpitColors.AmberAccent,
                             onClick = onDismiss,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -1312,22 +1572,21 @@ private fun InAppUpdateOverlay(
 
                     is UpdateUiState.Error -> {
                         Text(
-                            text = "UPOZORNĚNÍ AKTUALIZACE",
-                            color = CrimsonBright,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
+                            text = "Upozornění aktualizace",
+                            color = CockpitColors.DangerBright,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
                         )
                         Text(
                             text = state.message,
-                            color = HudTextPrimary,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace
+                            color = CockpitColors.TextPrimary,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
                         )
-                        HudCommandButton(
-                            label = "ZAVŘÍT",
-                            active = false,
-                            activeColor = CopperAccent,
+                        DialogButton(
+                            label = "Zavřít",
+                            primary = false,
+                            accent = CockpitColors.AmberAccent,
                             onClick = onDismiss,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -1337,5 +1596,32 @@ private fun InAppUpdateOverlay(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DialogButton(
+    label: String,
+    primary: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (primary) accent.copy(alpha = 0.22f) else CockpitColors.CardSurface)
+            .border(1.dp, if (primary) accent else CockpitColors.BorderHighlight, RoundedCornerShape(9.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (primary) accent else CockpitColors.TextPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center
+        )
     }
 }

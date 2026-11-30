@@ -11,22 +11,23 @@ import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.ui.graphics.Color
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import cz.wolfie.drone.ui.CockpitColors
 import cz.wolfie.drone.ui.FlightScreen
 import cz.wolfie.drone.ui.FlightViewModel
 
 private val WolfieDarkColorScheme = darkColorScheme(
-    primary = Color(0xFFC6784E),
-    secondary = Color(0xFF19E66B),
-    error = Color(0xFFDC1E32),
-    background = Color(0xFF070A0D),
-    surface = Color(0xFF0B1016),
-    onPrimary = Color(0xFF070A0D),
-    onBackground = Color(0xFFEAF0F6),
-    onSurface = Color(0xFFEAF0F6)
+    primary = CockpitColors.AmberAccent,
+    secondary = CockpitColors.SignalOk,
+    tertiary = CockpitColors.CyanTelemetry,
+    error = CockpitColors.DangerRed,
+    background = CockpitColors.BgDeep,
+    surface = CockpitColors.CardSurface,
+    onPrimary = CockpitColors.BgDeep,
+    onBackground = CockpitColors.TextPrimary,
+    onSurface = CockpitColors.TextPrimary
 )
 
 class MainActivity : ComponentActivity() {

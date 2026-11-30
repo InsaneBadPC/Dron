@@ -31,8 +31,8 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 enum class ActiveCamera(val labelCs: String) {
-    FRONT("PŘEDNÍ 720p"),
-    BOTTOM("SPODNÍ 480p")
+    FRONT("Přední 720p"),
+    BOTTOM("Spodní 480p")
 }
 
 data class DroneLinkState(
@@ -183,6 +183,28 @@ class DroneConnectionManager(
         if (autoStartControl) {
             startControlLoop()
         }
+    }
+
+    /**
+     * Re-binds Wi-Fi callback and recreates the UDP 7099 socket to force fresh discovery.
+     */
+    @Synchronized
+    fun forceReconnect() {
+        unregisterWifiBinding()
+        try {
+            sharedSocket?.close()
+        } catch (_: Exception) {
+        }
+        sharedSocket = null
+        _linkState.update {
+            it.copy(
+                socketOpen = false,
+                linkAlive = false,
+                telemetryWatchdogWarning = false,
+                linkQualityPercent = 0
+            )
+        }
+        startConnection(autoStartControl = true)
     }
 
     /**

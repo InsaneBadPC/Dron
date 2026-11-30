@@ -10,7 +10,7 @@ Nativní nízkolatenční Android ovladač pro dron na platformě **CooingDV GL 
 - **`control/FlightControlProcessor.kt`** — kubická Expo křivka `out = (1 - expo) * x + expo * x³`, Deadzone a podpora fyzického Bluetooth/USB gamepadu (`MotionEvent` + `KeyEvent`).
 - **`vision/OpticalFlowStabilizer.kt`** — čistě Kotlinová stabilizace polohy ze spodní kamery (SAD + subpixelový Lucas-Kanade na `80×60` šedotónové matici, tlumený PD regulátor s limitem `±25` a `600 ms` odpojením při zásahu pilota).
 - **`update/AppUpdateManager.kt`** — In-App OTA kontrola, stahování s živým průběhem, SHA-256 ověření a přímá instalace aktualizací z GitHub Releases (funguje i přes paralelní LTE/5G při připojené Wi-Fi dronu).
-- **`ui/FlightScreen.kt`** — Landscape taktický HUD (`#070A0D`, měděné akcenty `#C6784E`, signální zelená pro aktivní link, karmínové `EMERGENCY STOP`).
+- **`ui/FlightScreen.kt`**, **`ui/DroneIcons.kt`**, **`ui/SettingsModal.kt`** — Kompletně český letecký kokpit s otevřeným středovým průhledem kamery, precizními dvouokruhovými páčkami, vlastními vektorovými ikonami po stranách a plnohodnotným menu **Nastavení** (živá diagnostika spojení s dronem, režimy *Interiér* / *Venku*, vyvážení a kompletní **Legenda ovládání**).
 
 ## Build a testy
 ```bash

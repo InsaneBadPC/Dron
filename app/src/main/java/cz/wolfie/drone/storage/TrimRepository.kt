@@ -52,7 +52,9 @@ data class FlightControlSettings(
     val maxPowerPercent: Int = 60,
     val altitudeHold: Boolean = true,
     val headlessMode: Boolean = false,
-    val opticalFlowEnabled: Boolean = true
+    val opticalFlowEnabled: Boolean = true,
+    val showHudLabels: Boolean = true,
+    val showCrosshair: Boolean = true
 )
 
 class TrimRepository(private val context: Context) {
@@ -72,6 +74,8 @@ class TrimRepository(private val context: Context) {
         private val KEY_ALTITUDE_HOLD = booleanPreferencesKey("altitude_hold")
         private val KEY_HEADLESS_MODE = booleanPreferencesKey("headless_mode")
         private val KEY_OPTICAL_FLOW = booleanPreferencesKey("optical_flow_enabled")
+        private val KEY_SHOW_HUD_LABELS = booleanPreferencesKey("show_hud_labels")
+        private val KEY_SHOW_CROSSHAIR = booleanPreferencesKey("show_crosshair")
 
         private fun rollTrimKey(p: FlightProfile) = intPreferencesKey("${p.id}_roll_trim")
         private fun pitchTrimKey(p: FlightProfile) = intPreferencesKey("${p.id}_pitch_trim")
@@ -98,7 +102,9 @@ class TrimRepository(private val context: Context) {
             maxPowerPercent = clampPower(prefs[maxPowerKey(profile)] ?: profile.defaultMaxPower),
             altitudeHold = prefs[KEY_ALTITUDE_HOLD] ?: true,
             headlessMode = prefs[KEY_HEADLESS_MODE] ?: false,
-            opticalFlowEnabled = prefs[KEY_OPTICAL_FLOW] ?: true
+            opticalFlowEnabled = prefs[KEY_OPTICAL_FLOW] ?: true,
+            showHudLabels = prefs[KEY_SHOW_HUD_LABELS] ?: true,
+            showCrosshair = prefs[KEY_SHOW_CROSSHAIR] ?: true
         )
     }
 
@@ -181,6 +187,18 @@ class TrimRepository(private val context: Context) {
     suspend fun setOpticalFlowEnabled(enabled: Boolean) {
         context.dronePreferencesDataStore.edit { prefs ->
             prefs[KEY_OPTICAL_FLOW] = enabled
+        }
+    }
+
+    suspend fun setShowHudLabels(enabled: Boolean) {
+        context.dronePreferencesDataStore.edit { prefs ->
+            prefs[KEY_SHOW_HUD_LABELS] = enabled
+        }
+    }
+
+    suspend fun setShowCrosshair(enabled: Boolean) {
+        context.dronePreferencesDataStore.edit { prefs ->
+            prefs[KEY_SHOW_CROSSHAIR] = enabled
         }
     }
 }

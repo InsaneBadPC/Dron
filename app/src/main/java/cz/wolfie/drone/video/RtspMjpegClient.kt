@@ -39,7 +39,7 @@ data class VideoStreamStats(
     val rtpPacketsLost: Long = 0L,
     val width: Int = 0,
     val height: Int = 0,
-    val statusText: String = "ČEKÁNÍ NA RTSP"
+    val statusText: String = "Čekání na obraz z dronu"
 )
 
 class RtspMjpegClient(
@@ -119,8 +119,13 @@ class RtspMjpegClient(
             _videoFrame.value = null
         }
         _streamStats.update {
-            it.copy(streaming = false, switchingCamera = false, fps = 0, statusText = "ZASTAVENO")
+            it.copy(streaming = false, switchingCamera = false, fps = 0, statusText = "Přenos zastaven")
         }
+    }
+
+    fun restartStream() {
+        stop(clearLastFrame = false)
+        start()
     }
 
     /**
@@ -170,7 +175,7 @@ class RtspMjpegClient(
                     it.copy(
                         streaming = false,
                         fps = 0,
-                        statusText = if (it.switchingCamera) "PŘEPÍNÁM KAMERU…" else "OBNOVUJI RTSP…"
+                        statusText = if (it.switchingCamera) "Přepínám kameru…" else "Hledám přenos obrazu…"
                     )
                 }
             } finally {
@@ -374,7 +379,7 @@ class RtspMjpegClient(
                                 rtpPacketsLost = assembler.packetsLost,
                                 width = decoded.width,
                                 height = decoded.height,
-                                statusText = "LIVE ${decoded.width}×${decoded.height}"
+                                statusText = "Živě ${decoded.width}×${decoded.height}"
                             )
                         }
                         onFrameForVision?.invoke(decoded, now)
