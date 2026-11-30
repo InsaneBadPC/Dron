@@ -1,0 +1,1 @@
+-keep class cz.wolfie.drone.protocol.** { *; }

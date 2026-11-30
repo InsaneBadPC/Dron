@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Drone arms -->
+    <path
+        android:strokeColor="#C6784E"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:pathData="M36,36L72,72M72,36L36,72" />
+    <!-- Four rotors -->
+    <path
+        android:strokeColor="#22C55E"
+        android:strokeWidth="2.5"
+        android:fillColor="#00000000"
+        android:pathData="M34,34m-10,0a10,10 0,1 1,20 0a10,10 0,1 1,-20 0" />
+    <path
+        android:strokeColor="#22C55E"
+        android:strokeWidth="2.5"
+        android:fillColor="#00000000"
+        android:pathData="M74,34m-10,0a10,10 0,1 1,20 0a10,10 0,1 1,-20 0" />
+    <path
+        android:strokeColor="#C6784E"
+        android:strokeWidth="2.5"
+        android:fillColor="#00000000"
+        android:pathData="M34,74m-10,0a10,10 0,1 1,20 0a10,10 0,1 1,-20 0" />
+    <path
+        android:strokeColor="#C6784E"
+        android:strokeWidth="2.5"
+        android:fillColor="#00000000"
+        android:pathData="M74,74m-10,0a10,10 0,1 1,20 0a10,10 0,1 1,-20 0" />
+    <!-- Central FC fuselage -->
+    <path
+        android:fillColor="#C6784E"
+        android:pathData="M54,43L62,54L54,65L46,54Z" />
+</vector>

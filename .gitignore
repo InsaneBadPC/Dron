@@ -1,0 +1,27 @@
+# Gradle & build outputs
+.gradle/
+build/
+app/build/
+
+# Local SDK / IDE configuration
+local.properties
+.idea/
+*.iml
+.cxx/
+captures/
+.externalNativeBuild/
+
+# Keystores & secrets (never commit credentials)
+*.jks
+*.keystore
+*.pem
+*.p12
+*.key
+.env
+.env.*
+*secret*
+*token*
+
+# OS artifacts
+.DS_Store
+Thumbs.db
