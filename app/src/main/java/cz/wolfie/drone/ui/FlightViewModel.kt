@@ -18,6 +18,9 @@ import cz.wolfie.drone.protocol.CooingDvGlProtocol
 import cz.wolfie.drone.storage.FlightControlSettings
 import cz.wolfie.drone.storage.FlightProfile
 import cz.wolfie.drone.storage.TrimRepository
+import cz.wolfie.drone.update.AppUpdateManager
+import cz.wolfie.drone.update.RemoteUpdateInfo
+import cz.wolfie.drone.update.UpdateUiState
 import cz.wolfie.drone.video.RtspMjpegClient
 import cz.wolfie.drone.video.VideoStreamStats
 import cz.wolfie.drone.vision.OpticalFlowStabilizer
@@ -38,6 +41,7 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
     private val trimRepository = TrimRepository(application.applicationContext)
     private val controlProcessor = FlightControlProcessor()
     private val opticalFlowStabilizer = OpticalFlowStabilizer()
+    private val appUpdateManager = AppUpdateManager(application.applicationContext)
 
     private val connectionManager = DroneConnectionManager(
         context = application.applicationContext,
@@ -63,6 +67,8 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
     val videoFrame: StateFlow<Bitmap?> = rtspClient.videoFrame
     val videoStats: StateFlow<VideoStreamStats> = rtspClient.streamStats
     val opticalFlowState: StateFlow<OpticalFlowTelemetry> = opticalFlowStabilizer.telemetry
+    val updateState: StateFlow<UpdateUiState> = appUpdateManager.uiState
+    val updateDismissedVersion: StateFlow<Int> = appUpdateManager.dialogDismissedForVersion
 
     private val _touchSticks = MutableStateFlow(NormalizedSticks())
     val touchSticks: StateFlow<NormalizedSticks> = _touchSticks.asStateFlow()
@@ -118,6 +124,7 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
 
         connectionManager.startConnection(autoStartControl = true)
         rtspClient.start()
+        appUpdateManager.checkForUpdates(silent = true)
     }
 
     fun updateLeftVirtualStick(yawX: Float, throttleY: Float) {
@@ -380,6 +387,35 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
     fun onAppResume() {
         connectionManager.startConnection(autoStartControl = true)
         rtspClient.start()
+        appUpdateManager.onHostResume()
+        appUpdateManager.checkForUpdates(silent = true)
+    }
+
+    // --- In-App OTA Update Controls ---
+
+    fun checkUpdatesManual() {
+        appUpdateManager.reopenUpdatePrompt()
+    }
+
+    fun startInAppUpdate(info: RemoteUpdateInfo) {
+        if (_flightTimerRunning.value) {
+            showHudBanner("Nejdříve přistaň (nelze aktualizovat za letu)")
+            return
+        }
+        onAppPause()
+        appUpdateManager.startDownloadAndInstall(info)
+    }
+
+    fun retryInstallDownloadedApk() {
+        when (val current = updateState.value) {
+            is UpdateUiState.ReadyToInstall -> appUpdateManager.proceedToPackageInstall(current.info, current.apkFile)
+            is UpdateUiState.AwaitingInstallPermission -> appUpdateManager.proceedToPackageInstall(current.info, current.apkFile)
+            else -> Unit
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        appUpdateManager.dismissDialog()
     }
 
     private fun showHudBanner(message: String, durationMs: Long = 1600L) {
@@ -392,6 +428,7 @@ class FlightViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
+        appUpdateManager.shutdown()
         rtspClient.shutdown()
         connectionManager.shutdown() // Sends 08 01 PKT_EXIT_CONTROL safely on exit
         super.onCleared()

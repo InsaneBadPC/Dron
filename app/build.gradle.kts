@@ -3,6 +3,19 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val ciVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
+val ciVersionName = (project.findProperty("versionName") as String?) ?: "1.0.1"
+
+val keystorePath = System.getenv("SIGNING_KEYSTORE_PATH")
+val keystoreStorePassword = System.getenv("SIGNING_STORE_PASSWORD")
+val keystoreKeyAlias = System.getenv("SIGNING_KEY_ALIAS")
+val keystoreKeyPassword = System.getenv("SIGNING_KEY_PASSWORD")
+val hasConsistentSigning = !keystorePath.isNullOrBlank() &&
+    !keystoreStorePassword.isNullOrBlank() &&
+    !keystoreKeyAlias.isNullOrBlank() &&
+    !keystoreKeyPassword.isNullOrBlank() &&
+    file(keystorePath).exists()
+
 android {
     namespace = "cz.wolfie.drone"
     compileSdk = 34
@@ -11,8 +24,10 @@ android {
         applicationId = "cz.wolfie.drone"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = ciVersionCode
+        versionName = ciVersionName
+
+        buildConfigField("String", "GITHUB_REPO", "\"InsaneBadPC/Dron\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -20,9 +35,30 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasConsistentSigning) {
+            create("consistentRelease") {
+                storeFile = file(keystorePath!!)
+                storePassword = keystoreStorePassword
+                keyAlias = keystoreKeyAlias
+                keyPassword = keystoreKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+            }
+        }
+    }
+
     buildTypes {
-        release {
+        getByName("debug") {
+            if (hasConsistentSigning) {
+                signingConfig = signingConfigs.getByName("consistentRelease")
+            }
+        }
+        getByName("release") {
             isMinifyEnabled = false
+            if (hasConsistentSigning) {
+                signingConfig = signingConfigs.getByName("consistentRelease")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

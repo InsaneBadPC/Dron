@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -60,11 +61,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cz.wolfie.drone.BuildConfig
 import cz.wolfie.drone.network.ActiveCamera
 import cz.wolfie.drone.network.DroneLinkState
 import cz.wolfie.drone.protocol.CooingDvGlProtocol
 import cz.wolfie.drone.storage.FlightControlSettings
 import cz.wolfie.drone.storage.FlightProfile
+import cz.wolfie.drone.update.RemoteUpdateInfo
+import cz.wolfie.drone.update.UpdateUiState
 import cz.wolfie.drone.video.VideoStreamStats
 import cz.wolfie.drone.vision.OpticalFlowTelemetry
 import kotlin.math.hypot
@@ -94,8 +98,21 @@ fun FlightScreen(viewModel: FlightViewModel) {
     val flightSeconds by viewModel.flightTimeSeconds.collectAsState()
     val bannerMessage by viewModel.hudBannerMessage.collectAsState()
     val autoTrimActive by viewModel.autoTrimActive.collectAsState()
+    val updateState by viewModel.updateState.collectAsState()
+    val updateDismissedVer by viewModel.updateDismissedVersion.collectAsState()
 
     var showTrimPanel by remember { mutableStateOf(false) }
+
+    val hasPendingUpdate = (updateState as? UpdateUiState.UpdateAvailable) != null ||
+        updateState is UpdateUiState.Downloading ||
+        updateState is UpdateUiState.ReadyToInstall ||
+        updateState is UpdateUiState.AwaitingInstallPermission
+
+    val showUpdateModal = when (val st = updateState) {
+        is UpdateUiState.Idle -> false
+        is UpdateUiState.UpdateAvailable -> st.info.versionCode != updateDismissedVer
+        else -> true
+    }
 
     Box(
         modifier = Modifier
@@ -118,8 +135,10 @@ fun FlightScreen(viewModel: FlightViewModel) {
             flightSeconds = flightSeconds,
             gamepadConnected = gamepadConnected,
             trimPanelOpen = showTrimPanel,
+            hasPendingUpdate = hasPendingUpdate,
             onEmergencyStop = { viewModel.triggerEmergencyStop() },
             onToggleTrimPanel = { showTrimPanel = !showTrimPanel },
+            onOpenUpdater = { viewModel.checkUpdatesManual() },
             onResetTimer = { viewModel.resetFlightTimer() },
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -247,7 +266,26 @@ fun FlightScreen(viewModel: FlightViewModel) {
                 onExpoChange = { viewModel.setExpo(it) },
                 onDeadzoneChange = { viewModel.setDeadzone(it) },
                 onMaxPowerChange = { viewModel.setMaxPowerPercent(it) },
+                onCheckUpdates = {
+                    showTrimPanel = false
+                    viewModel.checkUpdatesManual()
+                },
                 onClose = { showTrimPanel = false }
+            )
+        }
+
+        // 5. In-App OTA Update Modal Dialog (direct download & installation)
+        AnimatedVisibility(
+            visible = showUpdateModal,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            InAppUpdateOverlay(
+                state = updateState,
+                onStartUpdate = { viewModel.startInAppUpdate(it) },
+                onRetryInstall = { viewModel.retryInstallDownloadedApk() },
+                onDismiss = { viewModel.dismissUpdateDialog() }
             )
         }
     }
@@ -399,8 +437,10 @@ private fun TopOsdTelemetryBar(
     flightSeconds: Long,
     gamepadConnected: Boolean,
     trimPanelOpen: Boolean,
+    hasPendingUpdate: Boolean,
     onEmergencyStop: () -> Unit,
     onToggleTrimPanel: () -> Unit,
+    onOpenUpdater: () -> Unit,
     onResetTimer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -540,6 +580,25 @@ private fun TopOsdTelemetryBar(
                 modifier = Modifier.clickable { onResetTimer() }
             )
             Spacer(modifier = Modifier.width(8.dp))
+            if (hasPendingUpdate) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(SignalGreen.copy(alpha = 0.22f))
+                        .border(1.dp, SignalGreen, RoundedCornerShape(4.dp))
+                        .clickable { onOpenUpdater() }
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = "UPD ↑",
+                        color = SignalGreen,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+            }
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(4.dp))
@@ -835,6 +894,7 @@ private fun TrimAndProfilePanel(
     onExpoChange: (Float) -> Unit,
     onDeadzoneChange: (Float) -> Unit,
     onMaxPowerChange: (Int) -> Unit,
+    onCheckUpdates: () -> Unit,
     onClose: () -> Unit
 ) {
     Surface(
@@ -969,6 +1029,15 @@ private fun TrimAndProfilePanel(
                 ),
                 modifier = Modifier.height(24.dp)
             )
+
+            Spacer(modifier = Modifier.height(4.dp))
+            HudCommandButton(
+                label = "OVĚŘIT AKTUALIZACI (v${BuildConfig.VERSION_NAME} #${BuildConfig.VERSION_CODE})",
+                active = false,
+                activeColor = SignalGreen,
+                onClick = onCheckUpdates,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }
@@ -1033,5 +1102,240 @@ private fun SmallStepBtn(text: String, onClick: () -> Unit) {
             fontWeight = FontWeight.Bold,
             fontFamily = FontFamily.Monospace
         )
+    }
+}
+
+@Composable
+private fun InAppUpdateOverlay(
+    state: UpdateUiState,
+    onStartUpdate: (RemoteUpdateInfo) -> Unit,
+    onRetryInstall: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xB8070A0D))
+            .clickable(enabled = false) {},
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            color = Color(0xFA0B1016),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.5.dp, CopperAccent),
+            modifier = Modifier
+                .width(420.dp)
+                .padding(16.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                when (state) {
+                    is UpdateUiState.Checking -> {
+                        Text(
+                            text = "KONTROLA AKTUALIZACE…",
+                            color = CopperAccent,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        LinearProgressIndicator(
+                            color = CopperAccent,
+                            trackColor = HudBorderSubtle,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = "Dotazuji GitHub Releases (${BuildConfig.GITHUB_REPO})…",
+                            color = HudTextMuted,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+
+                    is UpdateUiState.UpdateAvailable -> {
+                        Text(
+                            text = "DOSTUPNÁ AKTUALIZACE APLIKACE",
+                            color = SignalGreen,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = "Nainstalováno: v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})\n" +
+                                "Nová verze:    v${state.info.versionName} (#${state.info.versionCode})",
+                            color = HudTextPrimary,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        if (state.info.notes.isNotBlank()) {
+                            Text(
+                                text = state.info.notes,
+                                color = HudTextMuted,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            HudCommandButton(
+                                label = "POZDĚJI",
+                                active = false,
+                                activeColor = CopperAccent,
+                                onClick = onDismiss,
+                                modifier = Modifier.weight(1f)
+                            )
+                            HudCommandButton(
+                                label = "AKTUALIZOVAT V APLIKACI",
+                                active = true,
+                                activeColor = SignalGreen,
+                                onClick = { onStartUpdate(state.info) },
+                                modifier = Modifier.weight(1.6f)
+                            )
+                        }
+                    }
+
+                    is UpdateUiState.Downloading -> {
+                        Text(
+                            text = "STAHUJI AKTUALIZACI v${state.info.versionName}…",
+                            color = CopperAccent,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        if (state.totalBytes > 0L) {
+                            LinearProgressIndicator(
+                                progress = { (state.progressPercent / 100f).coerceIn(0f, 1f) },
+                                color = SignalGreen,
+                                trackColor = HudBorderSubtle,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            val dlMb = state.downloadedBytes / (1024f * 1024f)
+                            val totMb = state.totalBytes / (1024f * 1024f)
+                            Text(
+                                text = "${state.progressPercent} %  (%.2f / %.2f MB) · SHA-256 kontrola".format(dlMb, totMb),
+                                color = HudTextPrimary,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                color = SignalGreen,
+                                trackColor = HudBorderSubtle,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
+                    is UpdateUiState.AwaitingInstallPermission -> {
+                        Text(
+                            text = "POVOL INSTALACI Z TÉTO APLIKACE",
+                            color = CopperAccent,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = "APK v${state.info.versionName} je staženo a ověřeno. Povol instalaci neznámých aplikací pro Wolfie Drone a pokračuj.",
+                            color = HudTextPrimary,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        HudCommandButton(
+                            label = "POVOLIT A NAINSTALOVAT",
+                            active = true,
+                            activeColor = SignalGreen,
+                            onClick = onRetryInstall,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    is UpdateUiState.ReadyToInstall -> {
+                        Text(
+                            text = "AKTUALIZACE PŘIPRAVENA K INSTALACI",
+                            color = SignalGreen,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = "Balíček v${state.info.versionName} (#${state.info.versionCode}) je stažen a kryptograficky ověřen.",
+                            color = HudTextPrimary,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            HudCommandButton(
+                                label = "ZAVŘÍT",
+                                active = false,
+                                activeColor = CopperAccent,
+                                onClick = onDismiss,
+                                modifier = Modifier.weight(1f)
+                            )
+                            HudCommandButton(
+                                label = "SPUSTIT INSTALACI",
+                                active = true,
+                                activeColor = SignalGreen,
+                                onClick = onRetryInstall,
+                                modifier = Modifier.weight(1.5f)
+                            )
+                        }
+                    }
+
+                    is UpdateUiState.UpToDate -> {
+                        Text(
+                            text = "APLIKACE JE AKTUÁLNÍ",
+                            color = SignalGreen,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = "Běží nejnovější sestavení v${state.currentVersionName} (#${state.currentVersionCode}).",
+                            color = HudTextPrimary,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        HudCommandButton(
+                            label = "OK",
+                            active = false,
+                            activeColor = CopperAccent,
+                            onClick = onDismiss,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    is UpdateUiState.Error -> {
+                        Text(
+                            text = "UPOZORNĚNÍ AKTUALIZACE",
+                            color = CrimsonBright,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = state.message,
+                            color = HudTextPrimary,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        HudCommandButton(
+                            label = "ZAVŘÍT",
+                            active = false,
+                            activeColor = CopperAccent,
+                            onClick = onDismiss,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    is UpdateUiState.Idle -> Unit
+                }
+            }
+        }
     }
 }
